@@ -13,7 +13,7 @@ import { decimalsFor } from '../lib/symbols.js';
 //
 // A "study" is an indicator added to the chart. Price-scale studies overlay the
 // candles; the rest get their own pane below. Study values resolve through the
-// same registry as the analysis panel, so a line and a reading never disagree.
+// same registry as the indicator picker, so a line and a reading never disagree.
 //
 // The view is a horizontal window over the candle buffer: drag to pan, scroll or
 // pinch to zoom. While the window sits at the live edge it follows new candles;
@@ -113,6 +113,19 @@ export default function Chart({
       mainStudySeries.forEach(s => s.outputs.forEach(o => {
         for (let i = start; i < end; i++) { const v = o.full[i]; if (isNum(v)) { u = Math.max(u, v); l = Math.min(l, v); } }
       }));
+      // Include the barrier and AI levels when they are near the visible range,
+      // but never let a far barrier squash the candles into the margin. A far
+      // barrier is pinned to the edge with an arrow in the tag instead.
+      const marks = [];
+      if (isNum(+barrier) && barrier != null) marks.push(+barrier);
+      if (showInsight && insight?.levels) {
+        if (isNum(insight.levels.support)) marks.push(insight.levels.support);
+        if (isNum(insight.levels.resistance)) marks.push(insight.levels.resistance);
+      }
+      const range = u - l || 1;
+      marks.forEach(v => {
+        if (v >= l - range * 0.3 && v <= u + range * 0.3) { l = Math.min(l, v); u = Math.max(u, v); }
+      });
       if (Number.isFinite(l) && Number.isFinite(u)) { const p = (u - l) * 0.06 || 1; return [l - p, u + p]; }
       return [0, 1];
     })();
@@ -175,7 +188,7 @@ export default function Chart({
     });
 
     return { padL, padR, padT, padB, plotW, mainH, lo, hi, x, y, pathOf, slicedPath, xEpoch, volY, volH, panes };
-  }, [view, drawCandles, w, h, overlays, mainStudySeries, subStudySeries, start, end, subStudySeries.length]);
+  }, [view, drawCandles, w, h, overlays, mainStudySeries, subStudySeries, start, end, subStudySeries.length, barrier, insight, showInsight]);
   geomRef.current = geom;
 
   const cl = React.useMemo(() => view.map(k => k.close), [view]);
@@ -418,7 +431,7 @@ export default function Chart({
               return (
                 <g key={`ai-${side}`}>
                   <line x1={geom.padL} x2={w - geom.padR} y1={yy} y2={yy} stroke={color} strokeWidth="1" strokeDasharray="1 4" opacity="0.55" />
-                  <text x={geom.padL + 4} y={side === 'resistance' ? yy - 4 : yy + 11} fill={color} fontSize="9" fontWeight="700" fontFamily="var(--mono)" opacity="0.9">{tag} {v.toFixed(dp)}</text>
+                  <text x={w - geom.padR - 6} y={side === 'resistance' ? yy - 4 : yy + 11} textAnchor="end" fill={color} fontSize="9" fontWeight="700" fontFamily="var(--mono)" opacity="0.9">{tag} {v.toFixed(dp)}</text>
                 </g>
               );
             })}
@@ -441,12 +454,18 @@ export default function Chart({
           </g>
 
           {showBarrier && (() => {
+            const off = +barrier < geom.lo ? -1 : +barrier > geom.hi ? 1 : 0;
             const y = clamp(geom.y(+barrier), geom.padT, geom.padT + geom.mainH);
+            const tag = `BARRIER ${Number(barrier).toFixed(dp)}${off > 0 ? ' ↑' : off < 0 ? ' ↓' : ''}`;
+            // Pin the tag inside the plot on the right so the AI card cannot
+            // cover it when the barrier is far outside the candle range.
+            const tagY = off > 0 ? geom.padT + 46 : off < 0 ? geom.padT + geom.mainH - 8 : y;
+            const tagX = w - geom.padR - 120;
             return (
               <g>
                 <line x1={geom.padL} x2={w - geom.padR} y1={y} y2={y} stroke="var(--gold)" strokeWidth="1.2" strokeDasharray="2 3" />
-                <rect x={geom.padL} y={y - 8} width={98} height={15} rx="2" fill="var(--gold)" />
-                <text x={geom.padL + 5} y={y + 3} fill="#1a1405" fontSize="9.5" fontWeight="700" fontFamily="var(--mono)">BARRIER {Number(barrier).toFixed(dp)}</text>
+                <rect x={tagX} y={tagY - 8} width={120} height={15} rx={2} fill="var(--gold)" />
+                <text x={tagX + 6} y={tagY + 3} fill="#1a1405" fontSize="9" fontWeight="700" fontFamily="var(--mono)">{tag}</text>
               </g>
             );
           })()}
