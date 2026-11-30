@@ -63,3 +63,16 @@ test('support and resistance bracket the price and respect pip rounding', () => 
 test('swing levels handle an empty tape', () => {
   assert.deepEqual(swingLevels([]), { support: null, resistance: null });
 });
+
+test('levels never sit on the wrong side of the live price', () => {
+  const tape = Array.from({ length: 80 }, (_, i) => ({
+    epoch: i, open: 99.5 + i, high: 101 + i, low: 99 + i, close: 100 + i, volume: 1,
+  }));
+  const overrun = swingLevels(tape, 3, 180, 500);
+  assert.equal(overrun.resistance, null);
+  assert.ok(overrun.support < 500);
+
+  const underrun = swingLevels(tape, 3, 180, 0);
+  assert.equal(underrun.support, null);
+  assert.ok(underrun.resistance > 0);
+});

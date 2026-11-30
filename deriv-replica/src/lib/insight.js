@@ -17,7 +17,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // Swing highs above spot and swing lows below it, nearest first. A pivot is a
 // bar whose high (or low) is not exceeded by `look` bars on either side.
-export function swingLevels(candles, look = 3, span = 180) {
+export function swingLevels(candles, look = 3, span = 180, livePrice = null) {
   if (!Array.isArray(candles) || candles.length === 0) return { support: null, resistance: null };
   const n = candles.length;
   const from = Math.max(look, n - span);
@@ -37,12 +37,17 @@ export function swingLevels(candles, look = 3, span = 180) {
     if (isHigh) highs.push(c.high);
     if (isLow) lows.push(c.low);
   }
-  const price = candles[n - 1].close;
+  const price = isNum(livePrice) ? livePrice : candles[n - 1].close;
   const window = candles.slice(from);
   const above = highs.filter(v => v > price).sort((a, b) => a - b);
   const below = lows.filter(v => v < price).sort((a, b) => b - a);
-  const resistance = above.length ? above[0] : Math.max(...window.map(c => c.high));
-  const support = below.length ? below[0] : Math.min(...window.map(c => c.low));
+  // A live tick can run past the last closed high. Never label a level that is
+  // already behind spot as resistance (or ahead of it as support): with no
+  // pivot on that side the honest answer is "no level overhead".
+  const maxHigh = window.reduce((m, c) => Math.max(m, c.high), -Infinity);
+  const minLow = window.reduce((m, c) => Math.min(m, c.low), Infinity);
+  const resistance = above.length ? above[0] : maxHigh > price ? maxHigh : null;
+  const support = below.length ? below[0] : minLow < price ? minLow : null;
   return {
     support: isNum(support) ? support : null,
     resistance: isNum(resistance) ? resistance : null,
@@ -116,7 +121,7 @@ export function buildInsight(candles, price, opts = {}) {
   const volState = !isNum(atr) || !isNum(atrPrev) ? 'Stable'
     : atr > atrPrev * 1.12 ? 'Expanding' : atr < atrPrev * 0.88 ? 'Compressing' : 'Stable';
 
-  const levels = swingLevels(candles, 3, 180);
+  const levels = swingLevels(candles, 3, 180, px);
   const support = roundTo(levels.support, opts.pip);
   const resistance = roundTo(levels.resistance, opts.pip);
 
