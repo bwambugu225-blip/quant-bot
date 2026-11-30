@@ -60,11 +60,13 @@ export default function Chart({
   candles, symbol, mode = 'candles', overlays = [], studies = [],
   onRemoveStudy, onRemoveOverlay, drawings = [], onAddDrawing, onClearDrawings,
   tool = 'cursor', barrier = null, pickBarrier = false, onPickPrice,
+  insight = null, showInsight = true, onApplyPlay,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
   const [hover, setHover] = React.useState(null);
   const [cursor, setCursor] = React.useState(null);
+  const [aiOpen, setAiOpen] = React.useState(true);
   const [bars, setBars] = React.useState(DEFAULT_BARS);
   const [follow, setFollow] = React.useState(true);
   const [endIdx, setEndIdx] = React.useState(0);
@@ -221,7 +223,7 @@ export default function Chart({
 
   const onDown = e => {
     if (!geom || (e.button != null && e.button !== 0)) return;
-    if (e.target && e.target.closest && e.target.closest('.chart-tools, .chart-legend')) return;
+    if (e.target && e.target.closest && e.target.closest('.chart-tools, .chart-legend, .ai-card')) return;
     dragRef.current = { x: e.clientX, y: e.clientY, end, follow, barWidth, moved: false };
     if (e.currentTarget.setPointerCapture && e.pointerId != null) {
       try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
@@ -409,6 +411,18 @@ export default function Chart({
               <path key={`ms${si}-${oi}`} d={geom.slicedPath(o.full)} fill="none" stroke={STUDY_COLORS[(si * 2 + oi) % STUDY_COLORS.length]} strokeWidth="1.2" opacity="0.92" />
             )))}
 
+            {showInsight && insight?.levels && [['resistance', 'RES', 'var(--down)'], ['support', 'SUP', 'var(--up)']].map(([side, tag, color]) => {
+              const v = insight.levels[side];
+              if (!isNum(v) || v < geom.lo || v > geom.hi) return null;
+              const yy = geom.y(v);
+              return (
+                <g key={`ai-${side}`}>
+                  <line x1={geom.padL} x2={w - geom.padR} y1={yy} y2={yy} stroke={color} strokeWidth="1" strokeDasharray="1 4" opacity="0.55" />
+                  <text x={geom.padL + 4} y={side === 'resistance' ? yy - 4 : yy + 11} fill={color} fontSize="9" fontWeight="700" fontFamily="var(--mono)" opacity="0.9">{tag} {v.toFixed(dp)}</text>
+                </g>
+              );
+            })}
+
             {drawings.map((d, i) => {
               if (d.kind === 'hline') {
                 const y = geom.y(d.price);
@@ -482,6 +496,46 @@ export default function Chart({
           <span>L <b>{shown.low.toFixed(dp)}</b></span>
           <span>C <b className={shown.close >= shown.open ? 'is-up' : 'is-down'}>{shown.close.toFixed(dp)}</b></span>
           <span className="chart-ohlc__meta">{view.length} bars · {fmtT(shown.epoch)}</span>
+        </div>
+      )}
+
+      {showInsight && !insight && (
+        <div className="ai-card ai-card--neutral is-collapsed">
+          <div className="ai-card__head">
+            <span className="ai-card__tag">AI READ</span>
+            <span className="ai-card__verdict" style={{ color: 'var(--text-mute)' }}>WARMING UP</span>
+          </div>
+        </div>
+      )}
+
+      {showInsight && insight && (
+        <div className={`ai-card ai-card--${insight.bias}${aiOpen ? '' : ' is-collapsed'}`}>
+          <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle AI read">
+            <span className="ai-card__tag">AI READ</span>
+            <span className="ai-card__verdict">{insight.verdict}</span>
+            <span className="ai-card__conf">{insight.confidence}<i>%</i></span>
+            <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>
+          </button>
+          <div className="ai-card__meter"><span style={{ width: `${insight.confidence}%` }} /></div>
+          {aiOpen && (
+            <>
+              <div className="ai-card__rows">
+                {insight.bullets.map(b => (
+                  <div className="ai-row" key={b.key}>
+                    <span className="ai-row__k">{b.key}</span>
+                    <span className={`ai-row__v is-${b.tone}`}>{b.value}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="ai-card__note">{insight.note}</div>
+              <div className="ai-card__play">
+                <span>PLAY</span>{insight.play.text}
+                {onApplyPlay && (
+                  <button className="ai-card__use" onClick={onApplyPlay} type="button" title="Set the barrier to this play">Use</button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 

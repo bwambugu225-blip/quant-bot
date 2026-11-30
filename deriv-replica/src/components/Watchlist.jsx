@@ -4,7 +4,8 @@ import { SYMBOLS, SYMBOL_GROUPS, pipSize, symbolInfo } from '../lib/symbols.js';
 // Left watchlist: every synthetic index, grouped by family, with a live price
 // and the change since the start of the imported window. Clicking a row selects
 // that market for the chart and the trade desk.
-export default function Watchlist({ store, tick, selected, onSelect }) {
+export default function Watchlist({ store, tick, selected, onSelect, onCollapse }) {
+  const [q, setQ] = React.useState('');
   const rows = React.useMemo(() => {
     return SYMBOLS.map(s => {
       const price = store.lastPrice(s.sym);
@@ -16,20 +17,28 @@ export default function Watchlist({ store, tick, selected, onSelect }) {
   }, [store, tick]);
 
   const bySym = new Map(rows.map(r => [r.sym, r]));
+  const needle = q.trim().toLowerCase();
 
   return (
     <aside className="watch">
       <div className="watch__head">
-        <span>Markets</span>
-        <span className="watch__count">{SYMBOLS.length}</span>
+        <div>
+          <div className="watch__eyebrow">DERIV SYNTHETICS</div>
+          <div className="watch__title">Markets <span>{SYMBOLS.length}</span></div>
+        </div>
+        <button className="watch__collapse" onClick={onCollapse} type="button" title="Hide markets" aria-label="Hide markets">‹</button>
+      </div>
+      <div className="watch__search">
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search markets" aria-label="Search markets" />
+        {q && <button onClick={() => setQ('')} type="button" aria-label="Clear search">×</button>}
       </div>
       <div className="watch__scroll">
         {SYMBOL_GROUPS.map(g => {
-          const items = SYMBOLS.filter(s => s.group === g.id);
+          const items = SYMBOLS.filter(s => s.group === g.id && (!needle || s.name.toLowerCase().includes(needle) || s.sym.toLowerCase().includes(needle)));
           if (!items.length) return null;
           return (
             <div className="watch__group" key={g.id}>
-              <div className="watch__label">{g.label}</div>
+              <div className="watch__label">{g.label}<span>{items.length}</span></div>
               {items.map(s => {
                 const r = bySym.get(s.sym) || {};
                 const dec = pipSize(s.sym);
@@ -42,7 +51,7 @@ export default function Watchlist({ store, tick, selected, onSelect }) {
                     type="button"
                     title={symbolInfo(s.sym).name}
                   >
-                    <span className="watch__name">{s.name}</span>
+                    <span className="watch__name">{s.name.replace(/ Index$/, '')}</span>
                     <span className="watch__px">{r.price != null ? r.price.toFixed(dec) : '—'}</span>
                     <span className={`watch__chg ${cls}`}>{r.chg == null ? '' : `${r.chg >= 0 ? '+' : ''}${r.chg.toFixed(2)}%`}</span>
                   </button>
@@ -51,6 +60,9 @@ export default function Watchlist({ store, tick, selected, onSelect }) {
             </div>
           );
         })}
+        {needle && ![...bySym.keys()].some(k => k.toLowerCase().includes(needle) || (symbolInfo(k).name || '').toLowerCase().includes(needle)) && (
+          <div className="watch__empty">No market matches “{q}”.</div>
+        )}
       </div>
     </aside>
   );

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MarketStore, bucketTicks, TIMEFRAMES, TF_SEC, IMPORT_TICKS } from '../src/lib/marketStore.js';
-import { digitOf, pipSize } from '../src/lib/symbols.js';
+import { pipSize } from '../src/lib/symbols.js';
 import { tickTape } from './helpers.mjs';
 
 test('the timeframe ladder covers 5s..30s and 1m..15m', () => {
@@ -64,25 +64,6 @@ test('live ticks extend the current candle and open a new one on the boundary', 
   c = store.candles('R_100', '5s');
   assert.equal(c.length, 2);
   assert.equal(c[1].open, 16);
-});
-
-test('digit extraction uses the symbol pip size', () => {
-  // 1296.20 arrives as 1296.2 from the API; at pip 2 the last digit is 0.
-  assert.equal(digitOf(1296.2, 'R_100'), 0);
-  assert.equal(pipSize('R_100'), 2);
-  // R_50 is pip 4: 1234.567 → "1234.5670" → last digit 0.
-  assert.equal(pipSize('R_50'), 4);
-  assert.equal(digitOf(1234.567, 'R_50'), 0);
-  assert.equal(digitOf(1234.5671, 'R_50'), 1);
-});
-
-test('digit history is derived from the imported tape', () => {
-  const store = new MarketStore();
-  store.onHistory('R_100', [0, 1, 2], [100.12, 100.23, 100.34]);
-  const d = store.digits('R_100');
-  assert.equal(d.length, 3);
-  assert.deepEqual(d, [2, 3, 4]);
-  assert.equal(store.lastDigit('R_100'), 4);
 });
 
 test('openPrice is the first imported price, the reference for a session change', () => {

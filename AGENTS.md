@@ -5,15 +5,15 @@
 A single application: **SYNTH DESK** in `deriv-replica/` — a chart-first
 terminal for **Deriv synthetic indices**. It imports 1000 ticks per market into
 a 19-timeframe ladder, folds them into time bars, fixed-tick bars and a raw tick
-chart, computes 40+ indicators and chart studies, and places **manual Touch /
-No Touch** contracts with a barrier set by percentage or picked straight off the
-chart. The connection layer is the real Deriv public market socket plus the
+chart, computes 40+ indicators and chart studies, writes a live market read on
+the chart, and places **manual Touch / No Touch** contracts with a barrier set
+by percentage or picked straight off the chart. The connection layer is the real Deriv public market socket plus the
 authenticated trading socket; the chart and UI are our own, with no Deriv UI
 packages.
 
 The old strategy builder, backtester, digit autotraders, scan/tune engines,
 marketing clone, payments paths and the `bot.html` dashboard are gone. What
-remains is charting, analysis and manual Touch / No Touch execution.
+remains is charting, the live read and manual Touch / No Touch execution.
 
 ## deriv-replica
 
@@ -40,11 +40,10 @@ without logging in. Run `npm test` before pushing — CI
 src/
   main.jsx              boot; completes OAuth PKCE on the /callback route
   App.jsx               shell: top bar, watchlist, chart toolbar, dock, status bar
-  components/           Chart, TradePanel, AnalysisPanel, Watchlist, Tables,
-                        StatusBar, Modals
+  components/           Chart, TradePanel, Watchlist, StatusBar, Modals
   lib/                  derivClient, oauth, symbols, marketStore, indicators,
                         indicatorRegistry, studies, contracts, terminal,
-                        useTerminal, usePayout, analytics, chartView, format,
+                        useTerminal, usePayout, insight, chartView, format,
                         volume, ticker
 ```
 
@@ -63,17 +62,17 @@ src/
   `10 25 50 100 200`) via `bucketTicksByCount`, and `tickBars(sym, size)` reads
   them. The chart header switches between Time / Tick bars / raw Tick chart.
 - `candles()` returns a **fresh array with the last candle cloned** on every
-  read. The chart and analysis read immutably and React needs a new reference
-  to re-render; returning the internal array froze the chart after mount.
+  read. The chart and live read consume it immutably and React needs a new
+  reference to re-render; returning the internal array froze the chart after
+  mount.
 
-### Digit precision
+### Price precision
 
-Deriv sends raw JSON numbers (`1296.20` arrives as `1296.2`), so a digit cannot
-be read from the string. `symbols.js` pins each symbol to its authoritative
-`pip_size` (`R_10`/`R_25` = 3, `R_50`/`R_75` = 4, `R_100`/`1HZ*V` = 2,
-`stpRNG*` = 1); `digitOf(price, sym)` formats with that precision before taking
-the last digit. `decimalsFor(sym)` returns the same pip size for display and is
-what the trade barrier/price formatting uses.
+Deriv sends raw JSON numbers (`1296.20` arrives as `1296.2`), so a price must be
+formatted at the symbol's own precision before display. `symbols.js` pins each
+symbol to its authoritative `pip_size` (`R_10`/`R_25` = 3, `R_50`/`R_75` = 4,
+`R_100`/`1HZ*V` = 2, `stpRNG*` = 1). `decimalsFor(sym)` returns that pip size and
+is what the quote, barrier, chart axis and AI levels format with.
 
 ### Calculated volume (`volume.js`)
 
@@ -92,7 +91,7 @@ and every `JD*` Jump index tick every 1s.
 ## Indicators and studies
 
 `indicators.js` returns **aligned series** for every indicator (null before
-warm-up), so the chart, the analysis panel and any consumer read identical
+warm-up), so the chart, the live read and any consumer read identical
 values. The library covers SMA/EMA/WMA/DEMA/TEMA/Hull, RSI, MACD, Bollinger,
 Keltner, Donchian, ATR, ADX/DI, Stochastic, Stoch RSI, Williams %R, CCI, ROC,
 Momentum, Aroon, Ichimoku, SuperTrend, VWAP, OBV, MFI, Volume, TRIX, Alligator,
@@ -132,6 +131,18 @@ exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
   DOM-free.
 - The `+ Indicator` button opens `IndicatorPicker` (every registry indicator,
   grouped by panel); each legend entry has an `×`.
+- **Live AI read** (`insight.js` + `Chart.jsx`). A floating card on the chart
+  states the measured bias (`BULLISH` / `BEARISH` / `NEUTRAL`), a conviction
+  score, four factors (trend, momentum, volatility, location), one sentence of
+  evidence and the play it implies. The nearest swing resistance and support are
+  drawn on the price plot as `RES` / `SUP` lines. The card collapses to a pill
+  and the `AI READ` chip in the layer bar hides it.
+
+`insight.js` is pure and scale-free: every distance is expressed in ATR units,
+then the seven factors vote with magnitude and weight, so price sitting at the
+top of a quiet range does not read as a strong trend. `swingLevels` finds the
+nearest pivot above and below spot. The output describes the sample on screen;
+it is not a forecast.
 
 ## Manual Touch / No Touch trading
 
@@ -196,18 +207,20 @@ A figure quoted by the exchange in another currency is converted for display.
 
 ## UI shell
 
-`App.jsx` is the shell: brand + status + account chip, the left `Watchlist`, the
-chart workspace (symbol block, bar-source and timeframe controls, chart modes,
-drawing tools, overlay chips, indicator picker) and the right dock with **Trade /
-Analysis / Book** tabs, plus the bottom `StatusBar`. `styles.css` is one flat
-institutional dark palette — page `#0a0c11`, panels `#0f1218`, hairline
-`#1c222b`, up `#2bb673`, down `#e0524f`, accent `#4c86e0`; hairlines and tabular
-monospace, no gradients or glows. Keep it that way.
+`App.jsx` is the shell: a slim top bar (brand, markets toggle, feed, account),
+the **collapsible** left `Watchlist` (search + grouped rows), the chart workspace
+(symbol block, full timeframe ladder, chart modes, drawing tools, bar source,
+layers, indicator picker, AI toggle) and the right **manual desk** with the
+Touch / No Touch ticket and open/recent positions. There are no other dock tabs;
+the chart and the trade ticket are the product. The watch list starts collapsed
+and remembers the choice (`synth_watch_open`), so the chart is full width by
+default.
 
-`AnalysisPanel.jsx` leads with a blended **Signal** read (trend bias + agreement,
-ADX regime, volatility state, momentum), then the indicator groups (Trend /
-Momentum / Volatility / Volume / Levels / Quant), digit distribution, and tape
-statistics. `Tables.jsx` renders the open/closed book and the event log.
+`styles.css` is one flat, high-contrast palette — page `#07080a`, panels
+`#0b0d10`, hairline `#191d23`, up `#33d69f`, down `#ff5c6c`, one acid-lime
+signal `#d8ff4f`. Strong uppercase labels, tabular monospace numbers, solid
+active pills and solid green/red trade buttons; no gradients or glows.
+
 `StatusBar` shows feed state, symbol, tick rate, tick age, tick count, reconnects,
 import progress, open contracts, session P&L and W/L.
 
@@ -219,10 +232,11 @@ import progress, open contracts, session P&L and W/L.
 Suites: `marketStore.test.mjs`, `indicators.test.mjs`, `quant.test.mjs`,
 `volume.test.mjs`, `studies.test.mjs` (registry → study → series resolution),
 `chartView.test.mjs`, `contracts.test.mjs` (touch mapping, barrier derivation,
-percentage round-trip, proposal), `money.test.mjs`,
-`terminal.test.mjs` (manual execution state and session bookkeeping) and
-`connection.test.mjs` (reconnect loop, stream health, `close()` against a stub
-WebSocket).
+percentage round-trip, proposal), `money.test.mjs`, `insight.test.mjs` (bias on
+up/down/flat tapes, ATR-normalised scoring, support/resistance bracketing and pip
+rounding), `terminal.test.mjs` (manual execution state and session bookkeeping)
+and `connection.test.mjs` (reconnect loop, stream health, `close()` against a
+stub WebSocket).
 
 ## Deployment (Vercel)
 

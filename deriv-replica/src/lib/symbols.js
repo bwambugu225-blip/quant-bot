@@ -1,10 +1,8 @@
 // Instrument catalogue — Deriv synthetic indices only.
 //
-// The terminal is a dedicated synthetics desk: continuous 24/7 tick history,
-// no session gaps, and the last-price digit that Deriv's digit contracts
-// settle on. `pip` is the number of decimals used to render a price (and to
-// extract the last digit). The values match Deriv's published `pip_size` for
-// each index.
+// The terminal is a dedicated synthetics desk: continuous 24/7 tick history and
+// no session gaps. `pip` is the number of decimals used to render a price; the
+// values match Deriv's published `pip_size` for each index.
 
 export const SYMBOL_GROUPS = [
   { id: 'volatility', label: 'Volatility' },
@@ -52,17 +50,6 @@ export function pipSize(sym) {
 
 export function decimalsFor(sym) {
   return pipSize(sym);
-}
-
-// Deriv digit = last digit of the displayed price at the symbol's pip precision
-// (decimal point ignored). The API sends raw JSON numbers, so 1296.20 arrives as
-// 1296.2; formatting to the pip size first keeps the digit correct.
-export function digitOf(price, sym) {
-  const digits = pipSize(sym);
-  const v = Number(price);
-  if (!Number.isFinite(v)) return 0;
-  const s = Math.abs(v).toFixed(digits).replace('.', '');
-  return s ? parseInt(s.slice(-1), 10) : 0;
 }
 
 // The symbol's normal tick interval in seconds, read from the `ticks` field of

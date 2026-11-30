@@ -79,3 +79,17 @@ export function LoginModal({ onToken, onOAuth, onClose }) {
     </Modal>
   );
 }
+
+export function Logs({ logs }) {
+  if (!logs.length) return <div className="empty">No log entries</div>;
+  return (
+    <div className="logs">
+      {logs.slice(-200).reverse().map((l, i) => (
+        <div className={`log-line k-${l.k || 'i'}`} key={i}>
+          <span className="t">{new Date(l.at).toLocaleTimeString()}</span>
+          <span>{l.t}</span>
+        </div>
+      ))}
+    </div>
+  );
+}

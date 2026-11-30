@@ -5,7 +5,7 @@
 // 5s / 10s / 15s / 30s, then 1m through 15m. Live `tick` messages extend the
 // same buffers, so the last candle of each timeframe updates in place and a new
 // one opens on the timeframe boundary.
-import { SYMBOLS, digitOf, tickSeconds } from './symbols.js';
+import { SYMBOLS, tickSeconds } from './symbols.js';
 import { tickMoves, moveUnit, tickVolume, tickVolumes } from './volume.js';
 
 export { SYMBOLS };
@@ -116,7 +116,7 @@ export function bucketTicks(times, prices, sec, sym) {
 export class MarketStore {
   constructor() {
     this.symbols = {};
-    // { sym: { times:[], prices:[], candles:{ tf: [] }, live:[], digits:[] } }
+    // { sym: { times:[], prices:[], candles:{ tf: [] }, live:[] } }
     this.selectedTf = '5s';
     this.listeners = {};
   }
@@ -127,7 +127,7 @@ export class MarketStore {
   _sym(sym) {
     if (!this.symbols[sym]) {
       this.symbols[sym] = {
-        times: [], prices: [], candles: {}, tickbars: {}, live: [], digits: [], last: null, lastEpoch: null,
+        times: [], prices: [], candles: {}, tickbars: {}, live: [], last: null, lastEpoch: null,
         unit: null, unitAt: 0,
       };
       TIMEFRAMES.forEach(t => { this.symbols[sym].candles[t.id] = []; });
@@ -172,7 +172,6 @@ export class MarketStore {
       s.times = s.times.slice(-MAX_TICKS);
       s.prices = s.prices.slice(-MAX_TICKS);
     }
-    s.digits = s.prices.map(p => digitOf(p, sym));
     s.last = s.prices[s.prices.length - 1] ?? null;
     s.lastEpoch = s.times[s.times.length - 1] ?? null;
     s.live = s.prices.slice(-200);
@@ -199,8 +198,6 @@ export class MarketStore {
     s.times.push(t);
     s.prices.push(p);
     if (s.times.length > MAX_TICKS) { s.times.shift(); s.prices.shift(); }
-    s.digits.push(digitOf(p, sym));
-    if (s.digits.length > MAX_TICKS) s.digits.shift();
     s.last = p;
     s.lastEpoch = t;
     s.live.push(p);
@@ -268,11 +265,6 @@ export class MarketStore {
     return s ? { times: s.times.slice(), prices: s.prices.slice() } : { times: [], prices: [] };
   }
 
-  digits(sym) {
-    const s = this.symbols[sym];
-    return s ? s.digits.slice() : [];
-  }
-
   lastPrice(sym) {
     const s = this.symbols[sym];
     return s ? s.last : null;
@@ -284,18 +276,13 @@ export class MarketStore {
     return s && s.prices.length ? s.prices[0] : null;
   }
 
-  lastDigit(sym) {
-    const s = this.symbols[sym];
-    return s && s.digits.length ? s.digits[s.digits.length - 1] : null;
-  }
-
   livePrices(sym) {
     const s = this.symbols[sym];
     return s ? s.live.slice() : [];
   }
 
   // The symbol's current typical move (the volume model's scale), in price
-  // units. Exposed so the analytics column can show what "one unit of volume"
+  // units. Exposed for callers that want a move in the symbol's own units
   // means for the selected market rather than an unexplained number.
   moveUnit(sym) {
     const s = this.symbols[sym];

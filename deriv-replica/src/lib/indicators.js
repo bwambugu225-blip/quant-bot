@@ -5,7 +5,7 @@
 //     the live signal path.
 //   • `*Series` helpers return the full series aligned to the input array
 //     (index i = value computed through candle i, null while warming up) — used
-//     by the strategy builder, the analytics panel and the backtester.
+//     by the chart, the live read and every other consumer.
 //
 // Every indicator resolves a window/period from params and never reads beyond
 // the candles it is given, so the same function works on a live buffer and on a
@@ -710,7 +710,7 @@ export function volumeProfile(c, bins = 12) {
   };
 }
 
-// ── convenience: the full snapshot used by the analytics panel ─────────────
+// ── convenience: the latest value of every indicator ──────────────────────
 // Returns the latest value of every indicator the terminal exposes. Missing
 // inputs yield null rather than throwing, so a short tape still renders.
 export function indicatorSnapshot(c, params = {}) {
