@@ -1,6 +1,5 @@
 import React from 'react';
-import { SYMBOLS, SYMBOL_GROUPS } from '../lib/symbols.js';
-import { INDICATORS } from '../lib/strategyBuilder.js';
+import { INDICATORS } from '../lib/indicatorRegistry.js';
 import { defaultPanel, studyKey } from '../lib/studies.js';
 
 export function Modal({ title, onClose, children, width }) {
@@ -17,34 +16,13 @@ export function Modal({ title, onClose, children, width }) {
   );
 }
 
-export function SymbolPicker({ current, onSelect, onClose }) {
-  return (
-    <Modal title="Select market" onClose={onClose}>
-      <div className="sym-list">
-        {SYMBOL_GROUPS.map(g => (
-          <React.Fragment key={g.id}>
-            <div className="sym-group">{g.label}</div>
-            {SYMBOLS.filter(s => s.group === g.id).map(s => (
-              <button key={s.sym} className={`sym-row${s.sym === current ? ' is-active' : ''}`}
-                onClick={() => { onSelect(s.sym); onClose(); }} type="button">
-                <span className="sym-row__name">{s.name}</span>
-                <span className="sym-row__price">{s.sym}</span>
-              </button>
-            ))}
-          </React.Fragment>
-        ))}
-      </div>
-    </Modal>
-  );
-}
-
-// Add-indicator picker: every registry indicator, one click to add to the
-// chart. Grouped by panel (price overlay vs own pane) so the user knows where
-// it will land.
+// Add-indicator picker: every registry indicator, grouped by whether it overlays
+// price or gets its own pane. One click adds it to the chart.
 export function IndicatorPicker({ onAdd, onClose, existing = [] }) {
   const [q, setQ] = React.useState('');
   const have = new Set(existing.map(studyKey));
-  const entries = Object.entries(INDICATORS).filter(([, i]) => i.label.toLowerCase().includes(q.toLowerCase()));
+  const entries = Object.entries(INDICATORS)
+    .filter(([id, i]) => id !== 'price' && i.label.toLowerCase().includes(q.toLowerCase()));
   const overlays = entries.filter(([id]) => defaultPanel(id) === 'main');
   const panes = entries.filter(([id]) => defaultPanel(id) !== 'main');
   const row = ([id, ind]) => {
@@ -84,8 +62,9 @@ export function LoginModal({ onToken, onOAuth, onClose }) {
   return (
     <Modal title="Log in to Deriv" onClose={onClose} width={460}>
       <p style={{ color: 'var(--text-dim)', marginTop: 0 }}>
-        Market data needs no login. To place trades, authorise a Deriv account.
-        OAuth is the primary method; a personal API token (Read + Trade scope) is the fallback.
+        Market data needs no login. To place Touch / No Touch trades, authorise a Deriv
+        account. OAuth is the primary method; a personal API token (Read + Trade scope) is
+        the fallback.
       </p>
       <button className="btn btn--primary" style={{ width: '100%', padding: 10 }} onClick={() => onOAuth('login')} type="button">
         Log in with Deriv OAuth

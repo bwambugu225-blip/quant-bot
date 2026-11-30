@@ -1,10 +1,8 @@
-// Shared fixtures. The generators produce deterministic tapes so a failure is
-// always reproducible; the fake client stands in only for the WebSocket
-// boundary (send/buy), which cannot exist in CI. Engine routing, the store,
-// indicators, the strategy builder and the backtester are the real code.
-import { Engine } from '../src/lib/engine.js';
+// Shared fixtures. Deterministic tapes so a failure is reproducible, and a fake
+// WebSocket client that stands in only for the socket boundary (send/buy). The
+// store, indicators, terminal routing and trade lifecycle are the real code.
+import { Terminal } from '../src/lib/terminal.js';
 
-// Deterministic PRNG.
 export function lcg(seed) {
   let s = seed >>> 0;
   return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
@@ -25,21 +23,6 @@ export function tickTape(n = 1000, seed = 1, drift = 0, vol = 0.0008) {
   return { times, prices };
 }
 
-// A digit stream where `rate` of the digits satisfy `pred`.
-export function digitStream(pred, rate, n, seed) {
-  const r = lcg(seed);
-  const all = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-  const yes = all.filter(pred);
-  const no = all.filter(d => !pred(d));
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const pool = r() < rate ? yes : no;
-    out.push(pool[Math.floor(r() * pool.length)]);
-  }
-  return out;
-}
-
-// A directional candle series with an optional trend.
 export function candles(n = 200, seed = 3, drift = 0, vol = 0.0011) {
   const r = lcg(seed);
   const out = [];
@@ -52,18 +35,22 @@ export function candles(n = 200, seed = 3, drift = 0, vol = 0.0011) {
   return out;
 }
 
-// Fake DerivClient: only `send`/`buy` are stubbed. `send` records proposals and
-// replies as the engine's proposal router expects when `autoRespond` is on.
+// Fake DerivClient. `send` records every message; `buy` records buys. With
+// `autoTrade` on, a proposal is answered and the buy settles a fake contract, so
+// the full placeTouch → proposal → buy → contract path can be exercised.
 export class FakeClient {
   constructor() {
     this.handlers = {};
     this.sent = [];
+    this.bought = [];
     this.auth = true;
+    this.loggedIn = true;
     this.accountId = 'VRTC1';
     this.accountType = 'demo';
     this.balance = 1000;
-    this.bought = [];
-    this.autoRespond = false;
+    this.currency = 'USD';
+    this.autoTrade = false;
+    this.ws = null;
   }
 
   on(evt, fn) { (this.handlers[evt] = this.handlers[evt] || []).push(fn); return this; }
@@ -71,36 +58,44 @@ export class FakeClient {
 
   send(obj) {
     this.sent.push(obj);
-    if (this.autoRespond && obj.proposal) {
-      Promise.resolve().then(() => {
-        this.emit('message', { msg_type: 'proposal', proposal: { id: 'P1', ask_price: obj.amount } });
-      });
+    if (this.autoTrade && obj.proposal) {
+      this.emit('message', { msg_type: 'proposal', proposal: { id: 'P1', ask_price: obj.amount, payout: obj.amount * 1.95 } });
     }
     return true;
   }
 
-  buy(id, price) { this.bought.push({ id, price }); return true; }
+  buy(id, price) {
+    this.bought.push({ id, price });
+    if (this.autoTrade) {
+      this.emit('message', { msg_type: 'buy', buy: { contract_id: 9001, buy_price: price, payout: price * 1.9 } });
+    }
+    return true;
+  }
+
+  proposals() { return this.sent.filter(s => s.proposal); }
+  lastProposal() { return this.proposals().at(-1); }
+
   requestContractsFor(symbol, cb) { Promise.resolve().then(() => cb({ contracts_for: { available: [] } })); return 1; }
   requestPayout(fields, cb) { cb({ payout: 1.95, askPrice: 1 }); return 1; }
-  requestHistory() { return 1; }
-  forgetHistory() {}
+  subscribeMarket() { return 1; }
   connectMarket() {}
-  close() { this.auth = false; }
+  marketHealth() { return { state: 'open', connected: true, age: 500, rate: 1, ticks: 1000, reconnects: 0 }; }
+  close() { this.auth = false; this.loggedIn = false; }
 }
 
-export function makeEngine() {
-  const engine = new Engine();
+export function makeTerminal() {
+  const terminal = new Terminal();
   const client = new FakeClient();
-  engine.attach(client);
-  return { engine, client };
+  terminal.attach(client);
+  return { terminal, client };
 }
 
-// Push a tape into the engine as a history response.
-export function loadTape(engine, sym, tape) {
-  engine._onHistory({ echo_req: { ticks_history: sym }, history: { times: tape.times, prices: tape.prices } });
+// Push a tape into the terminal as a history response.
+export function loadTape(terminal, sym, tape) {
+  terminal._onHistory({ echo_req: { ticks_history: sym }, history: { times: tape.times, prices: tape.prices } });
 }
 
-// Feed a live tick to the engine.
-export function tick(engine, sym, price, epoch) {
-  engine._onTick({ tick: { symbol: sym, quote: price, epoch } });
+// Feed a live tick to the terminal.
+export function tick(terminal, sym, price, epoch) {
+  terminal._onTick({ tick: { symbol: sym, quote: price, epoch } });
 }

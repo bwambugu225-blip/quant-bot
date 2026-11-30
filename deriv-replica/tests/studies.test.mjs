@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultPanel, defaultStudy, makeStudy, studyKey, studyOutputs } from '../src/lib/studies.js';
-import { INDICATORS, operandSeries } from '../src/lib/strategyBuilder.js';
+import { INDICATORS, operandSeries } from '../src/lib/indicatorRegistry.js';
 import { candles } from './helpers.mjs';
 
 const C = candles(400, 5, 0.0002);

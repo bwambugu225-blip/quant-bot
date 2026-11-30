@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { makeTerminal, loadTape, tick, tickTape } from './helpers.mjs';
+
+test('history and ticks fold into the market store', () => {
+  const { terminal } = makeTerminal();
+  loadTape(terminal, 'R_75', tickTape(120, 2));
+  assert.equal(terminal.store.tickCount('R_75'), 120);
+  assert.ok(terminal.store.candles('R_75', '5s').length > 0);
+  const before = terminal.store.lastPrice('R_75');
+  tick(terminal, 'R_75', before + 1, 1_700_000_120);
+  assert.equal(terminal.store.lastPrice('R_75'), before + 1);
+});
+
+test('placeTouch refuses while unauthenticated', () => {
+  const { terminal, client } = makeTerminal();
+  client.auth = false;
+  const ok = terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 5, unit: 'm' });
+  assert.equal(ok, false);
+  assert.equal(client.proposals().length, 0);
+});
+
+test('placeTouch sends an ONETOUCH proposal with the barrier on the selected market', () => {
+  const { terminal, client } = makeTerminal();
+  terminal.setSymbol('R_100');
+  terminal.accounts = [{ account: 'VRTC1', currency: 'KES' }];
+  const ok = terminal.placeTouch({ side: 'touch', barrier: 1234.56, stake: 0.35, duration: 5, unit: 'm' });
+  assert.equal(ok, true);
+  const p = client.lastProposal();
+  assert.equal(p.contract_type, 'ONETOUCH');
+  assert.equal(p.underlying_symbol, 'R_100');
+  assert.equal(p.barrier, '1234.56');
+  assert.equal(p.amount, 0.35);
+  assert.equal(p.duration, 5);
+  assert.equal(p.duration_unit, 'm');
+  assert.equal(p.currency, 'KES');
+});
+
+test('placeTouch sends a NOTOUCH proposal for the no-touch side', () => {
+  const { terminal, client } = makeTerminal();
+  terminal.placeTouch({ side: 'no_touch', barrier: 900.25, stake: 1, duration: 2, unit: 'h' });
+  assert.equal(client.lastProposal().contract_type, 'NOTOUCH');
+});
+
+test('a proposal already in flight blocks a second order', () => {
+  const { terminal } = makeTerminal();
+  assert.equal(terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 5, unit: 'm' }), true);
+  assert.equal(terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 5, unit: 'm' }), false);
+});
+
+test('proposal → buy → settlement updates positions, stats and the book', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  terminal.accounts = [{ account: 'VRTC1', currency: 'KES' }];
+  terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 5, unit: 'm' });
+
+  assert.equal(client.bought.length, 1);
+  assert.equal(terminal.trades, 1);
+  assert.equal(terminal.positions.length, 1);
+  assert.equal(terminal.positions[0].contractType, 'ONETOUCH');
+  assert.equal(terminal.positions[0].barrier, 1000);
+
+  terminal._onContract({ contract_id: 9001, status: 'won', profit: 0.4 });
+  assert.equal(terminal.wins, 1);
+  assert.equal(terminal.positions.length, 0);
+  assert.equal(terminal.reports.length, 1);
+  assert.equal(terminal.reports[0].profit, 0.4);
+  assert.equal(terminal.reports[0].symbol, 'R_75');
+  assert.equal(terminal.pnl, 0.4);
+  assert.equal(terminal.bestTrade, 0.4);
+});
+
+test('a live open contract updates its P&L in place', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 5, unit: 'm' });
+  terminal._onContract({ contract_id: 9001, status: 'open', profit: -0.1 });
+  assert.equal(terminal.positions.length, 1);
+  assert.equal(terminal.positions[0].profit, -0.1);
+});
+
+test('resetSession clears the book and stats', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 5, unit: 'm' });
+  terminal._onContract({ contract_id: 9001, status: 'lost', profit: -0.35 });
+  assert.equal(terminal.losses, 1);
+  terminal.resetSession();
+  assert.equal(terminal.reports.length, 0);
+  assert.equal(terminal.pnl, 0);
+  assert.equal(terminal.trades, 0);
+});

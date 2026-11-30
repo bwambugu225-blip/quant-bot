@@ -2,13 +2,13 @@
 //
 // A "study" is one indicator placed on the chart: its registry name, the params
 // it was added with, and the panel it belongs on. The chart draws a study's
-// series through the same `operandSeries` resolver the strategy builder uses,
-// so a line on the chart and a rule in the builder read identical values.
+// series through the shared `operandSeries` resolver, so the legend, the pane
+// and the analysis panel all read the same numbers.
 //
 // Panel assignment is by price scale: indicators that live in price units
 // (moving averages, bands, PSAR) overlay the candles; the rest (oscillators,
 // volume, volatility) get their own pane below.
-import { INDICATORS } from './strategyBuilder.js';
+import { INDICATORS } from './indicatorRegistry.js';
 
 // Indicators whose values share the price axis.
 const PRICE_SCALE = new Set([

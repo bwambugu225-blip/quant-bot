@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import {
   CURRENCY, DEFAULT_STAKE, USD_KES, addComma, toKes, kes, money, stakeLabel,
 } from '../src/lib/format.js';
-import { buildProposal } from '../src/lib/contracts.js';
-import { defaultStrategy, STRATEGY_TEMPLATES } from '../src/lib/strategyBuilder.js';
-import { Engine } from '../src/lib/engine.js';
+import { buildTouchProposal } from '../src/lib/contracts.js';
+import { Terminal } from '../src/lib/terminal.js';
 
 test('the terminal currency is KES and the default stake is 0.35', () => {
   assert.equal(CURRENCY, 'KES');
@@ -39,39 +38,26 @@ test('stakeLabel names the currency', () => {
   assert.equal(stakeLabel('Amount'), 'Amount (KES)');
 });
 
-test('a proposal defaults to KES and honours an explicit account currency', () => {
-  const value = { stake: 0.35, duration: 5, unit: 't' };
-  const kesProposal = buildProposal('rise_fall', 'up', value, 'R_100');
+test('a touch proposal defaults to KES and honours an explicit account currency', () => {
+  const order = { side: 'touch', barrier: 1234.56, stake: 0.35, duration: 5, unit: 'm', symbol: 'R_100' };
+  const kesProposal = buildTouchProposal(order);
   assert.equal(kesProposal.currency, 'KES');
   assert.equal(kesProposal.amount, 0.35);
   assert.equal(kesProposal.basis, 'stake');
+  assert.equal(kesProposal.barrier, '1234.56');
+  assert.equal(kesProposal.duration_unit, 'm');
 
-  const usdProposal = buildProposal('rise_fall', 'up', value, 'R_100', 'USD');
+  const usdProposal = buildTouchProposal({ ...order, currency: 'USD' });
   assert.equal(usdProposal.currency, 'USD');
 });
 
-test('every built-in strategy starts at the default stake', () => {
-  assert.equal(defaultStrategy().risk.stake, DEFAULT_STAKE);
-  for (const make of STRATEGY_TEMPLATES) {
-    assert.equal(make().risk.stake, DEFAULT_STAKE);
-  }
-});
+test('the terminal trades in the account currency, defaulting to KES', () => {
+  const terminal = new Terminal();
+  assert.equal(terminal.accountCurrency(), CURRENCY);
+  assert.equal(terminal.snapshot().currency, CURRENCY);
 
-test('the engine floors a stake at the default and labels it with the account currency', () => {
-  const engine = new Engine();
-  // Below the venue minimum → lifted to 0.35.
-  assert.equal(engine._stakeFor({ stake: 0.01 }), DEFAULT_STAKE);
-  assert.equal(engine._stakeFor({ stake: 0.35 }), DEFAULT_STAKE);
-  // Above the floor → kept.
-  assert.equal(engine._stakeFor({ stake: 2 }), 2);
-
-  // Unauthenticated, the snapshot falls back to the terminal currency.
-  assert.equal(engine.accountCurrency(), CURRENCY);
-  assert.equal(engine.snapshot().currency, CURRENCY);
-
-  // Authenticated on a USD account, the trade currency follows the account.
-  engine.accounts = [{ account: 'CR1', currency: 'USD' }];
-  engine.client = { auth: true, accountId: 'CR1', currency: 'USD', balance: 500 };
-  assert.equal(engine.accountCurrency(), 'USD');
-  assert.equal(engine.snapshot().currency, 'USD');
+  terminal.client = { accountId: 'CR1', currency: 'USD', auth: true };
+  terminal.accounts = [{ account: 'CR1', currency: 'USD' }];
+  assert.equal(terminal.accountCurrency(), 'USD');
+  assert.equal(terminal.snapshot().currency, 'USD');
 });

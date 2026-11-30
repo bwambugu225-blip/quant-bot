@@ -1,0 +1,391 @@
+// Terminal — the market and manual-trade controller.
+//
+// Holds the tick/candle store, the selected synthetic market and timeframe, and
+// the manual Touch / No Touch trade lifecycle. It owns no automation: every
+// order comes from a button press. The DerivClient is the transport; this layer
+// routes its messages into the store, builds a touch proposal, and tracks the
+// contract from proposal → buy → settlement.
+import { MarketStore, IMPORT_TICKS } from './marketStore.js';
+import { SYMBOLS, decimalsFor } from './symbols.js';
+import { buildTouchProposal, touchContract } from './contracts.js';
+import { onTick } from './ticker.js';
+import { CURRENCY } from './format.js';
+
+const PROPOSAL_TIMEOUT = 8000;
+const DESK_KEY = 'deriv_synth_desk';
+
+function readDesk() {
+  try { const raw = localStorage.getItem(DESK_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+}
+function writeDesk(v) {
+  try { localStorage.setItem(DESK_KEY, JSON.stringify(v)); } catch (e) { /* storage may be blocked */ }
+}
+
+export class Terminal {
+  constructor() {
+    this.store = new MarketStore();
+    this.client = null;
+
+    this.selectedSymbol = 'R_75';
+    this.selectedTf = '5s';
+
+    this.accounts = [];
+    this.activeContracts = new Map();
+    this.processed = new Set();
+
+    this.positions = [];
+    this.reports = [];
+    this.trades = 0;
+    this.wins = 0;
+    this.losses = 0;
+    this.pnl = 0;
+    this.bestTrade = 0;
+    this.worstTrade = 0;
+
+    this.lastOrder = null;
+    this._lastTickAt = 0;
+    this._watchdog = null;
+    this._sendingTimeout = null;
+    this._subscribed = new Set();
+    this._marketErrors = 0;
+    this._marketOnTrading = false;
+
+    this._listeners = {};
+  }
+
+  // ── event plumbing ──────────────────────────────────────────────────────
+  on(evt, fn) { (this._listeners[evt] = this._listeners[evt] || []).push(fn); return this; }
+  emit(evt, ...a) { (this._listeners[evt] || []).forEach(fn => { try { fn(...a); } catch (e) { console.error(e); } }); }
+
+  log(msg, kind = 'i') {
+    this.emit('log', { t: msg, k: kind, at: Date.now() });
+  }
+
+  toast(msg, kind) {
+    this.emit('toast', { msg, kind, at: Date.now() });
+  }
+
+  attach(client) {
+    this.client = client;
+    client.on('message', msg => this.onMessage(msg));
+    client.on('authorized', () => { this.emit('state', this.snapshot()); });
+    client.on('accounts', accounts => { this.accounts = accounts; this.emit('state', this.snapshot()); });
+    client.on('market-open', () => {
+      this._subscribed.clear();
+      this._marketErrors = 0;
+      this.log('[MARKET] Public socket connected — importing 1000 ticks per market', 's');
+      this._subscribeMarkets();
+    });
+    client.on('market-close', () => this.log('[MARKET] Public socket closed — retrying', 'w'));
+    client.on('market-state', ({ state, attempt, in: wait }) => {
+      if (state === 'retrying') this.log(`[MARKET] Reconnecting${attempt ? ` (attempt ${attempt})` : ''} in ${Math.round((wait || 0) / 1000)}s`, 'w');
+    });
+    client.on('market-error', () => {
+      this._marketErrors = (this._marketErrors || 0) + 1;
+      if (this._marketErrors === 3 && client.ws?.readyState === WebSocket.OPEN) {
+        this.log('[MARKET] Falling back to the trading socket for ticks', 'w');
+        this._subscribed.clear();
+        this._marketOnTrading = true;
+        this._subscribeMarkets();
+      }
+    });
+    client.on('log', ({ t, k }) => this.log(t, k));
+    client.on('close', () => this.emit('state', this.snapshot()));
+    this._ensureWatchdog();
+  }
+
+  _subscribeMarkets() {
+    if (!this.client) return;
+    const pending = SYMBOLS.filter(s => !this._subscribed.has(s.sym));
+    if (!pending.length) return;
+    pending.forEach(s => this._subscribed.add(s.sym));
+    this.client.subscribeMarket(pending, this._marketOnTrading ? 'ws' : 'mws');
+  }
+
+  // ── selection ───────────────────────────────────────────────────────────
+  setSymbol(sym) {
+    if (!sym || sym === this.selectedSymbol) return;
+    this.selectedSymbol = sym;
+    this.log(`[DESK] Market → ${sym}`, 'i');
+    this._saveDesk();
+    this.emit('state', this.snapshot());
+  }
+
+  setTimeframe(tf) {
+    this.store.setTimeframe(tf);
+    this.selectedTf = tf;
+    this._saveDesk();
+    this.emit('state', this.snapshot());
+  }
+
+  _saveDesk() { writeDesk({ symbol: this.selectedSymbol, timeframe: this.selectedTf }); }
+
+  restoreDesk() {
+    const saved = readDesk();
+    if (!saved) return false;
+    if (saved.symbol) this.selectedSymbol = saved.symbol;
+    if (saved.timeframe) { this.selectedTf = saved.timeframe; this.store.setTimeframe(saved.timeframe); }
+    this.emit('state', this.snapshot());
+    return true;
+  }
+
+  accountCurrency() {
+    const id = this.client?.accountId;
+    const acct = id ? (this.accounts || []).find(a => a.account === id) : null;
+    return acct?.currency || this.client?.currency || CURRENCY;
+  }
+
+  switchAccount(accountId) { return this.client?.switchAccount(accountId); }
+
+  // ── snapshot for React ──────────────────────────────────────────────────
+  snapshot() {
+    return {
+      auth: !!this.client?.auth,
+      loggedIn: !!this.client?.loggedIn,
+      accountId: this.client?.accountId || null,
+      accountType: this.client?.accountType || 'demo',
+      balance: this.client?.balance || 0,
+      currency: this.accountCurrency(),
+      accounts: this.accounts || [],
+      selectedSymbol: this.selectedSymbol,
+      selectedTf: this.selectedTf,
+      positions: this.positions,
+      reports: this.reports,
+      trades: this.trades,
+      wins: this.wins,
+      losses: this.losses,
+      pnl: this.pnl,
+      bestTrade: this.bestTrade,
+      worstTrade: this.worstTrade,
+      openCount: this.positions.length,
+      inFlight: this.activeContracts.size,
+      market: this.client?.marketHealth ? this.client.marketHealth() : null,
+      ticks: this.store.tickCount(this.selectedSymbol),
+      importTicks: IMPORT_TICKS,
+    };
+  }
+
+  // ── message routing ─────────────────────────────────────────────────────
+  onMessage(msg) {
+    switch (msg.msg_type) {
+      case 'balance': return this._onBalance(msg);
+      case 'history': return this._onHistory(msg);
+      case 'tick': return this._onTick(msg);
+      case 'proposal': return this._onProposal(msg);
+      case 'buy': return this._onBuy(msg);
+      case 'proposal_open_contract': return this._onContract(msg.proposal_open_contract);
+      case 'error': return this._onError(msg);
+      default: return undefined;
+    }
+  }
+
+  _onBalance(msg) {
+    if (msg.balance) {
+      this.client.balance = parseFloat(msg.balance.balance) || 0;
+      this.emit('state', this.snapshot());
+    }
+  }
+
+  _onHistory(msg) {
+    const sym = msg.echo_req?.ticks_history;
+    if (msg.error) {
+      this.log(`[MARKET] ${sym || 'history'} rejected: ${msg.error.message}`, 'e');
+      return;
+    }
+    this.store.onHistory(sym, msg.history?.times || [], msg.history?.prices || []);
+    this.log(`[MARKET] ${sym} — imported ${msg.history?.times?.length || 0} ticks`, 'i');
+    this.emit('history', sym);
+    this.emit('state', this.snapshot());
+  }
+
+  _onTick(msg) {
+    const t = msg.tick;
+    if (!t) return;
+    const sym = t.symbol;
+    const price = +t.quote;
+    const epoch = +t.epoch;
+    if (!sym || !Number.isFinite(price) || !Number.isFinite(epoch)) return;
+    this.store.onTick(sym, price, epoch);
+    this.emit('tick', { sym, price, epoch });
+    if (sym === this.selectedSymbol) this._lastTickAt = Date.now();
+  }
+
+  // ── manual Touch / No Touch ─────────────────────────────────────────────
+  // `side` is 'touch' | 'no_touch'; `barrier` is an absolute price. The UI
+  // derives it from spot so the number on screen is the number sent.
+  placeTouch({ side, barrier, stake, duration, unit }) {
+    if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
+    if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
+      this.toast('A proposal is already in flight — wait a moment', 'w');
+      return false;
+    }
+    const b = Number(barrier);
+    if (!Number.isFinite(b)) { this.log('[TRADE] No barrier set', 'e'); return false; }
+    const sym = this.selectedSymbol;
+    const raw = buildTouchProposal({ side, barrier: b, stake, duration, unit, symbol: sym, currency: this.accountCurrency() });
+    this.lastOrder = {
+      contract: raw.contract_type, side, symbol: sym, barrier: b,
+      duration: raw.duration, unit: raw.duration_unit, stake: raw.amount,
+    };
+    this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}${raw.duration_unit} @ ${raw.barrier} (MANUAL)`, 't');
+    this.activeContracts.set('sending', { time: Date.now() });
+    this._sendProposal(raw);
+    return true;
+  }
+
+  _sendProposal(fields) {
+    const ok = this.client?.send({ proposal: 1, ...fields });
+    if (!ok) {
+      this.activeContracts.delete('sending');
+      this.log('[TRADE] WS not open', 'e');
+      return;
+    }
+    if (this._sendingTimeout) clearTimeout(this._sendingTimeout);
+    this._sendingTimeout = setTimeout(() => {
+      this.activeContracts.delete('sending');
+      this.log(`[TRADE] Proposal timed out (no response in ${PROPOSAL_TIMEOUT / 1000}s)`, 'w');
+    }, PROPOSAL_TIMEOUT);
+    this._sendingTimeout.unref?.();
+  }
+
+  _onProposal(msg) {
+    if (this._sendingTimeout) { clearTimeout(this._sendingTimeout); this._sendingTimeout = null; }
+    if (!msg.proposal) {
+      this.activeContracts.delete('sending');
+      const reason = msg.error?.message || 'unknown';
+      this.log(`[PROP] Rejected: ${reason}`, 'e');
+      this.toast(`Rejected: ${reason}`, 'w');
+      return;
+    }
+    const p = msg.proposal;
+    this.activeContracts.delete('sending');
+    if (this.activeContracts.has('pending')) { this.log('[PROP] Buy already in flight — skip duplicate', 'w'); return; }
+    this.activeContracts.set('pending', { id: p.id, price: p.ask_price, time: Date.now() });
+    if (!this.client?.buy(p.id, p.ask_price)) this.log('[PROP] WS not open for buy', 'e');
+  }
+
+  _onBuy(msg) {
+    if (this._sendingTimeout) { clearTimeout(this._sendingTimeout); this._sendingTimeout = null; }
+    this.activeContracts.delete('pending');
+    this.activeContracts.delete('sending');
+    if (!msg.buy) {
+      if (msg.error) this.log(`[BUY] ${msg.error.message}`, 'e');
+      return;
+    }
+    const b = msg.buy;
+    const o = this.lastOrder || {};
+    const sym = o.symbol || this.selectedSymbol;
+    this.activeContracts.set(b.contract_id, { time: Date.now(), sym });
+    this.trades++;
+    this.positions = [{
+      id: b.contract_id,
+      contractType: o.contract || b.contract_type || 'TOUCH',
+      symbol: sym,
+      stake: b.buy_price,
+      payout: b.payout ?? null,
+      barrier: o.barrier ?? null,
+      duration: o.duration, unit: o.unit,
+      profit: 0,
+      status: 'open',
+      openedAt: Date.now(),
+      decimals: decimalsFor(sym),
+    }, ...this.positions];
+    this.log(`[BUY] #${b.contract_id} ${this.accountCurrency()} ${(+b.buy_price).toFixed(2)} ${sym}`, 's');
+    this.toast(`Opened ${o.contract || 'contract'} on ${sym}`, 'info');
+    this.emit('state', this.snapshot());
+  }
+
+  _onContract(c) {
+    if (!c || !c.contract_id) return;
+    const closed = c.status === 'won' || c.status === 'lost' || c.is_sold === 1;
+    if (!closed) {
+      // Live P&L for an open contract, straight from the venue's own stream.
+      if (c.profit != null) {
+        const i = this.positions.findIndex(x => x.id === c.contract_id);
+        if (i >= 0 && this.positions[i].profit !== +c.profit) {
+          const next = this.positions.slice();
+          next[i] = { ...next[i], profit: +c.profit };
+          this.positions = next;
+          this.emit('state', this.snapshot());
+        }
+      }
+      return;
+    }
+    if (this.processed.has(c.contract_id)) return;
+    this.processed.add(c.contract_id);
+    if (this.processed.size > 500) this.processed = new Set([...this.processed].slice(-200));
+
+    const won = c.status === 'won' || (c.is_sold === 1 && (+c.profit || 0) > 0);
+    const profit = +c.profit || 0;
+    const cur = this.accountCurrency();
+    const pos = this.positions.find(x => x.id === c.contract_id);
+    const symbol = pos?.symbol || this.lastOrder?.symbol || this.selectedSymbol;
+
+    this.wins += won ? 1 : 0;
+    this.losses += won ? 0 : 1;
+    this.pnl += profit;
+    if (profit > this.bestTrade) this.bestTrade = profit;
+    if (profit < this.worstTrade) this.worstTrade = profit;
+
+    this.reports = [{
+      id: c.contract_id,
+      contract: pos?.contractType || this.lastOrder?.contract || 'TOUCH',
+      symbol,
+      stake: pos?.stake ?? this.lastOrder?.stake ?? 0,
+      profit,
+      won,
+      balance: this.client?.balance ?? 0,
+      time: new Date().toLocaleTimeString(),
+    }, ...this.reports].slice(0, 500);
+    this.positions = this.positions.filter(x => x.id !== c.contract_id);
+    this.activeContracts.delete(c.contract_id);
+
+    this.toast(`${won ? 'WIN' : 'LOSS'} ${profit >= 0 ? '+' : ''}${profit.toFixed(2)} ${cur}`, won ? 'win' : 'loss');
+    this.log(`[${won ? 'WIN' : 'LOSS'}] ${profit >= 0 ? '+' : ''}${profit.toFixed(2)} ${cur} · ${symbol}`, won ? 's' : 'e');
+    this.emit('state', this.snapshot());
+  }
+
+  _onError(msg) {
+    if (this._sendingTimeout) { clearTimeout(this._sendingTimeout); this._sendingTimeout = null; }
+    this.activeContracts.delete('sending');
+    this.activeContracts.delete('pending');
+    if (msg.error) {
+      const text = msg.error.message || JSON.stringify(msg.error);
+      this.log(`[API] ${text}`, 'e');
+      this.toast(text, 'w');
+    }
+  }
+
+  // ── housekeeping ────────────────────────────────────────────────────────
+  _ensureWatchdog() {
+    if (this._watchdog) return;
+    this._watchdog = onTick(() => this._watch());
+  }
+
+  _watch() {
+    const now = Date.now();
+    for (const [k, v] of this.activeContracts.entries()) {
+      if (!v || typeof v.time !== 'number') continue;
+      const age = now - v.time;
+      if (k === 'sending' || k === 'pending') {
+        if (age > PROPOSAL_TIMEOUT + 2000) { this.activeContracts.delete(k); this.log(`[WATCH] Stale "${k}" released`, 'w'); }
+        continue;
+      }
+      if (age > 5000) {
+        this._probed = this._probed || {};
+        if (!this._probed[k]) { this._probed[k] = true; this.client?.send({ proposal_open_contract: 1, contract_id: k }); }
+        else if (age > 120000) this.activeContracts.delete(k);
+      }
+    }
+  }
+
+  resetSession() {
+    this.reports = [];
+    this.trades = 0; this.wins = 0; this.losses = 0;
+    this.pnl = 0; this.bestTrade = 0; this.worstTrade = 0;
+    this.log('[DESK] Session stats reset', 'i');
+    this.emit('state', this.snapshot());
+  }
+}
+
+export { touchContract };

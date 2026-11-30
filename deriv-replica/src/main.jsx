@@ -6,7 +6,7 @@ import { completeOAuth, describeOAuthError } from './lib/oauth.js';
 
 // OAuth redirect lands on /callback (see callback.html). Run the PKCE exchange
 // here, on the origin that holds the verifier, then hand back to the app. The
-// exchange stores the session in localStorage; `useEngine` restores it on boot.
+// exchange stores the session in localStorage; `useTerminal` restores it on boot.
 function Root() {
   const [phase, setPhase] = React.useState(
     window.location.pathname.replace(/\/+$/, '') === '/callback' ? 'callback' : 'app',
