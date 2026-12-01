@@ -7,11 +7,13 @@
 import { MarketStore, IMPORT_TICKS, HISTORY_PAGE } from './marketStore.js';
 import { SYMBOLS, decimalsFor } from './symbols.js';
 import { buildTouchProposal, buildMultiplierProposal, touchContract } from './contracts.js';
+import { pendingHit, pendingSpec, validatePendingOrder } from './pendingOrders.js';
 import { onTick } from './ticker.js';
-import { CURRENCY } from './format.js';
+import { CURRENCY, DEFAULT_STAKE } from './format.js';
 
 const PROPOSAL_TIMEOUT = 8000;
 const DESK_KEY = 'deriv_synth_desk';
+const PENDING_KEY = 'deriv_pending_orders';
 
 function readDesk() {
   try { const raw = localStorage.getItem(DESK_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
@@ -34,6 +36,8 @@ export class Terminal {
 
     this.positions = [];
     this.reports = [];
+    this.pendingOrders = this._loadPending();
+    this._pendingSeq = 0;
     this.trades = 0;
     this.wins = 0;
     this.losses = 0;
@@ -168,6 +172,8 @@ export class Terminal {
       bestTrade: this.bestTrade,
       worstTrade: this.worstTrade,
       openCount: this.positions.length,
+      pendingOrders: this.pendingOrders,
+      pendingCount: this.pendingOrders.length,
       inFlight: this.activeContracts.size,
       market: this.client?.marketHealth ? this.client.marketHealth() : null,
       ticks: this.store.tickCount(this.selectedSymbol),
@@ -230,6 +236,7 @@ export class Terminal {
     if (sym === this.selectedSymbol) {
       this._lastTickAt = Date.now();
     }
+    this._scanPending(sym, price);
   }
 
   // ── manual Touch / No Touch ─────────────────────────────────────────────
@@ -258,7 +265,7 @@ export class Terminal {
   // ── manual Multipliers ─────────────────────────────────────────────────
   // No expiry and no barrier: the trader chooses leverage and side, and the
   // position stays open until the stop-out or a manual close.
-  placeMultiplier({ side, stake, multiplier, stopLoss, takeProfit }) {
+  placeMultiplier({ side, stake, multiplier, stopLoss, takeProfit, symbol }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -266,7 +273,7 @@ export class Terminal {
     }
     const amount = Number(stake);
     if (!Number.isFinite(amount) || amount <= 0) { this.log('[TRADE] Invalid stake', 'e'); return false; }
-    const sym = this.selectedSymbol;
+    const sym = symbol || this.selectedSymbol;
     const raw = buildMultiplierProposal({ side, stake: amount, multiplier, symbol: sym, currency: this.accountCurrency(), stopLoss, takeProfit });
     this.lastOrder = {
       kind: 'multiplier', contract: raw.contract_type, side, symbol: sym,
@@ -279,6 +286,92 @@ export class Terminal {
     this.activeContracts.set('sending', { time: Date.now() });
     this._sendProposal(raw);
     return true;
+  }
+
+  // ── pending multiplier entries ─────────────────────────────────────────
+  // The venue has no pending-order API for Multipliers, so stop and limit
+  // entries are held locally and a trigger cross places the market order.
+  _loadPending() {
+    try {
+      const raw = localStorage.getItem(PENDING_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter(o => o && pendingSpec(o.type) && Number.isFinite(+o.trigger))
+        .map(o => ({ ...o, status: 'armed' }));
+    } catch (e) { return []; }
+  }
+
+  _persistPending() {
+    try { localStorage.setItem(PENDING_KEY, JSON.stringify(this.pendingOrders)); } catch (e) { /* storage may be blocked */ }
+  }
+
+  armPendingOrder({ type, trigger, stake, multiplier, source = 'manual', reason = null, symbol }) {
+    if (!this.client?.auth) {
+      this.toast('Trading socket is reconnecting — try again', 'w');
+      return { ok: false, reason: 'Trading socket is reconnecting — try again.' };
+    }
+    const sym = symbol || this.selectedSymbol;
+    const spot = this.store.lastPrice(sym);
+    if (!Number.isFinite(spot)) {
+      this.toast(`Waiting for the price feed on ${sym}`, 'w');
+      return { ok: false, reason: `Waiting for the price feed on ${sym}.` };
+    }
+    const check = validatePendingOrder({ type, trigger, price: spot, pip: decimalsFor(sym) });
+    if (!check.ok) { this.toast(check.reason, 'w'); return { ok: false, reason: check.reason }; }
+    const amount = Number(stake);
+    const order = {
+      id: `P${Date.now()}${++this._pendingSeq}`,
+      symbol: sym,
+      type,
+      side: check.side,
+      trigger: check.trigger,
+      stake: Number.isFinite(amount) && amount > 0 ? amount : DEFAULT_STAKE,
+      multiplier: Math.max(1, Math.round(Number(multiplier) || 100)),
+      status: 'armed',
+      source,
+      reason,
+      createdAt: Date.now(),
+    };
+    this.pendingOrders = [...this.pendingOrders, order];
+    this._persistPending();
+    this.log(`[PENDING] ${check.spec.label} ${sym} @ ${order.trigger}`, 'i');
+    this.toast(`${check.spec.label} armed at ${order.trigger}`, 'info');
+    this.emit('state', this.snapshot());
+    return { ok: true, order };
+  }
+
+  cancelPendingOrder(id) {
+    const order = this.pendingOrders.find(o => String(o.id) === String(id));
+    if (!order) return false;
+    this.pendingOrders = this.pendingOrders.filter(o => String(o.id) !== String(id));
+    this._persistPending();
+    this.log(`[PENDING] Cancelled ${pendingSpec(order.type)?.label || 'order'} ${order.symbol}`, 'i');
+    this.toast('Pending order cancelled', 'info');
+    this.emit('state', this.snapshot());
+    return true;
+  }
+
+  _scanPending(sym, price) {
+    if (!this.pendingOrders.length) return;
+    let changed = false;
+    for (const order of this.pendingOrders.slice()) {
+      if (order.symbol !== sym || order.status !== 'armed') continue;
+      if (!pendingHit(order, price)) continue;
+      // Stay armed while the socket is down or a proposal is in flight; the
+      // next tick retries.
+      if (!this.client?.auth) continue;
+      if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) continue;
+      if (!this.placeMultiplier({ side: order.side, stake: order.stake, multiplier: order.multiplier, symbol: order.symbol })) continue;
+      this.pendingOrders = this.pendingOrders.filter(o => o.id !== order.id);
+      changed = true;
+      this.log(`[PENDING] ${pendingSpec(order.type)?.label} fired ${order.symbol} @ ${price}`, 's');
+      this.toast(`${pendingSpec(order.type)?.label} fired on ${order.symbol}`, 'info');
+    }
+    if (changed) {
+      this._persistPending();
+      this.emit('state', this.snapshot());
+    }
   }
 
   // Multipliers have no expiry, so the trader exits with a market sell. The

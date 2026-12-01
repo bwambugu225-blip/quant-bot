@@ -146,3 +146,27 @@ test('aiEngine uses Gemini when available and falls back to Local AI when the se
     globalThis.fetch = origFetch;
   }
 });
+
+test('Local AI stages buy/sell stop and limit entries for confirmation, never placing them', () => {
+  const tape = buildSampleTrend();
+  const cases = [
+    ['buy stop at 1010', { type: 'buy_stop', trigger: 1010 }],
+    ['sell stop 0.5% below', { type: 'sell_stop', percent: 0.5 }],
+    ['buy limit at 990', { type: 'buy_limit', trigger: 990 }],
+    ['sell limit 1% above', { type: 'sell_limit', percent: 1 }],
+  ];
+  for (const [content, expect] of cases) {
+    const reply = localAssistantTurn({
+      messages: [{ role: 'user', content }],
+      context: { symbol: 'R_75', timeframe: '5s', price: 1000 },
+      candles: tape,
+    });
+    const call = reply.tool_calls?.find(c => c.function.name === 'propose_pending_order');
+    assert.ok(call, content);
+    const args = JSON.parse(call.function.arguments);
+    assert.equal(args.type, expect.type);
+    if (expect.trigger != null) assert.equal(args.trigger, expect.trigger);
+    if (expect.percent != null) assert.equal(args.percent, expect.percent);
+    assert.ok(!reply.tool_calls.some(c => /place|close_position|buy_now/.test(c.function.name)));
+  }
+});

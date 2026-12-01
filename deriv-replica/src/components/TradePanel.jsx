@@ -1,5 +1,6 @@
 import React from 'react';
 import { TOUCH_UNITS, TRADE_MODES, barrierFromPercent, percentFromBarrier } from '../lib/contracts.js';
+import { PENDING_TYPES, pendingPercent, pendingSpec, pendingTriggerPrice, validatePendingOrder } from '../lib/pendingOrders.js';
 import {
   CURRENCY, DEFAULT_STAKE, stakeLabel, convert, roundMoney, money, addComma, venueMin,
 } from '../lib/format.js';
@@ -25,6 +26,7 @@ export default function TradePanel({
   stakeQuote: initialStake = DEFAULT_STAKE, onStakeChange, locked = false, onLock = () => {},
   mode = 'touch', onMode, onMultiplier = () => {}, onClose = () => {},
   multiplier = 100, onMultiplierChange = () => {},
+  pendingOrders = [], onPending = () => ({}), onCancelPending = () => {},
   duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
   positionBox = null, onClearPositionBox = () => {},
   aiAuto = null, aiPlan = null, aiTrades = 0,
@@ -48,6 +50,39 @@ export default function TradePanel({
   const setMultiplier = v => onMultiplierChange(v);
   const [stakeQuote, setStakeQuoteState] = React.useState(() => Number(initialStake) || DEFAULT_STAKE);
   const [busy, setBusy] = React.useState(false);
+  const [orderType, setOrderType] = React.useState('market');
+  const [pendingTrigger, setPendingTrigger] = React.useState(null);
+  const [pendingPct, setPendingPct] = React.useState(0.25);
+  const [pendingErr, setPendingErr] = React.useState(null);
+  const isPending = orderType !== 'market';
+  const pendingType = pendingSpec(orderType);
+
+  const seedKey = React.useRef('');
+  React.useEffect(() => {
+    if (orderType === 'market' || !Number.isFinite(price)) return;
+    const key = `${orderType}|${symbol}|${pendingPct}`;
+    if (seedKey.current === key) return;
+    seedKey.current = key;
+    setPendingTrigger(pendingTriggerPrice(orderType, price, pendingPct, pip));
+    setPendingErr(null);
+  }, [orderType, symbol, price, pendingPct, pip]);
+
+  const applyPendingPct = p => {
+    setPendingPct(p);
+    setPendingErr(null);
+    if (Number.isFinite(price)) setPendingTrigger(pendingTriggerPrice(orderType, price, p, pip));
+  };
+
+  const armPending = () => {
+    if (!auth) { onLogin(); return; }
+    const check = validatePendingOrder({ type: orderType, trigger: pendingTrigger, price, pip });
+    if (!check.ok) { setPendingErr(check.reason); return; }
+    setPendingErr(null);
+    setBusy(true);
+    const res = onPending({ type: orderType, trigger: check.trigger, stake, multiplier });
+    if (res && res.ok === false) setPendingErr(res.reason || 'Could not arm the order.');
+    setTimeout(() => setBusy(false), 500);
+  };
 
   const multPresets = React.useMemo(() => multiplierPresets(symbol), [symbol]);
   React.useEffect(() => {
@@ -358,6 +393,47 @@ export default function TradePanel({
         </section>
       )}
 
+      {activeMode === 'multiplier' && (
+        <section className="panel-block">
+          <div className="block-head">
+            <span>Execution</span>
+            <span className="block-head__hint">market · stop · limit</span>
+          </div>
+          <div className="chip-row">
+            <button className={`chip${orderType === 'market' ? ' is-on' : ''}`} onClick={() => setOrderType('market')} type="button">Market</button>
+            {PENDING_TYPES.map(t => (
+              <button key={t.id} className={`chip${orderType === t.id ? ' is-on' : ''}`} onClick={() => setOrderType(t.id)} type="button">{t.label}</button>
+            ))}
+          </div>
+          {isPending && pendingType && (
+            <>
+              <div className="trade__row">
+                <label className="field">
+                  <span className="field__lbl">Trigger ({pendingType.dir})</span>
+                  <input
+                    type="number"
+                    step={Math.pow(10, -pip)}
+                    value={pendingTrigger ?? ''}
+                    onChange={e => { setPendingTrigger(+e.target.value); setPendingErr(null); }}
+                  />
+                </label>
+                <div className="mult-meta">
+                  <span>{pendingTrigger != null && Number.isFinite(price) ? `${Math.abs(pendingPercent(orderType, price, pendingTrigger) || 0).toFixed(2)}% from spot` : 'set a trigger'}</span>
+                  <span>{pendingType.side === 'up' ? 'LONG' : 'SHORT'} on cross</span>
+                </div>
+              </div>
+              <div className="chip-row">
+                {PCT_PRESETS.map(p => (
+                  <button key={p} className={`chip${pendingPct === p ? ' is-on' : ''}`} onClick={() => applyPendingPct(p)} type="button">{p}%</button>
+                ))}
+              </div>
+              <div className="trade__hint">{pendingType.desc}</div>
+              {pendingErr && <div className="chat__error">{pendingErr}</div>}
+            </>
+          )}
+        </section>
+      )}
+
       <section className="panel-block">
         <div className="block-head">
           <span>{stakeLabel('Stake', displayCurrency)}</span>
@@ -394,6 +470,19 @@ export default function TradePanel({
             <span className="trade-btn__pct">{noTouchPayout != null && pctOf(noTouchPayout) != null ? `${pctOf(noTouchPayout) >= 0 ? '+' : ''}${pctOf(noTouchPayout).toFixed(0)}%` : ''}</span>
           </button>
         </div>
+      ) : isPending && pendingType ? (
+        <div className="trade__btns">
+          <button
+            className={`trade-btn trade-btn--pending ${pendingType.side === 'up' ? 'trade-btn--up' : 'trade-btn--down'}`}
+            onClick={armPending}
+            disabled={busy || (auth && !ready) || pendingTrigger == null}
+            type="button"
+          >
+            <span className="trade-btn__label">Arm {pendingType.label}</span>
+            <span className="trade-btn__sub">{pendingTrigger != null ? `@ ${fmtPx(pendingTrigger)}` : 'set trigger'}</span>
+            <span className="trade-btn__pct">{pendingType.side === 'up' ? 'LONG' : 'SHORT'}</span>
+          </button>
+        </div>
       ) : (
         <div className="trade__btns">
           <button className="trade-btn trade-btn--up" onClick={() => placeMultiplier('up')} disabled={busy || (auth && !ready)} type="button">
@@ -412,7 +501,7 @@ export default function TradePanel({
       <p className="trade__desc">
         {activeMode === 'touch'
           ? 'Touch wins if the price reaches the barrier before expiry. No Touch wins if it never does. Both sides are quoted live before you commit.'
-          : 'Multipliers stay open until you close them or the venue stops them out. Commission and stop-out are quoted live before you commit.'}
+          : 'Market orders fill now. Stop and limit entries wait for the trigger price, then place the same MULTUP / MULTDOWN at market. Commission and stop-out are quoted live.'}
       </p>
       {!auth ? (
         <button className="btn btn--primary trade__login" onClick={onLogin} type="button">
@@ -462,6 +551,24 @@ export default function TradePanel({
           );
         })}
       </section>
+
+      {pendingOrders.length > 0 && (
+        <section className="stack">
+          <div className="stack__head"><span>Pending</span><b>{pendingOrders.length}</b></div>
+          {pendingOrders.map(o => {
+            const spec = pendingSpec(o.type);
+            return (
+              <div className="pos" key={o.id}>
+                <span className={`pos__side ${o.side === 'up' ? 'is-touch' : 'is-down'}`}>{spec?.label || o.type}</span>
+                <span className="pos__sym">{o.symbol}</span>
+                <span className="pos__stake">@ {Number(o.trigger).toFixed(decimalsFor(o.symbol))}</span>
+                <span className="pos__pnl">{o.source === 'ai' ? 'AI' : ''}</span>
+                <button className="pos__close" onClick={() => onCancelPending(o.id)} title="Cancel pending order" aria-label={`Cancel ${spec?.label || 'pending order'} on ${o.symbol}`} type="button">×</button>
+              </div>
+            );
+          })}
+        </section>
+      )}
 
       {reports.length > 0 && (
         <section className="stack">

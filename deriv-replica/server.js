@@ -69,6 +69,7 @@ You can inspect the current market context and call the supplied tools to config
 Rules:
 - Never claim a trade is guaranteed.
 - Never place, close, or modify a trade directly. The only automated path is the confidence-gated AI auto trader, which you may arm or disarm.
+- You may propose a pending stop or limit entry with propose_pending_order. That only stages a confirmation; the trader must confirm before the order is armed.
 - Touch and No Touch are unavailable on crypto; Multipliers are unavailable on stock indices.
 - Keep replies short and concrete. After using a tool, report what changed.
 - Do not invent prices or P&L.`;
@@ -140,6 +141,22 @@ const GEMINI_TOOLS = [
             direction: { type: Type.STRING },
           },
           required: ['percent', 'direction'],
+        },
+      },
+      {
+        name: 'propose_pending_order',
+        description: 'Propose a pending Multipliers entry for confirmation: buy_stop, sell_stop, buy_limit or sell_limit. Give an absolute trigger or a percent away from spot. This only stages the order; it is armed only after the trader confirms.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            type: { type: Type.STRING },
+            trigger: { type: Type.NUMBER },
+            percent: { type: Type.NUMBER },
+            stake: { type: Type.NUMBER },
+            multiplier: { type: Type.NUMBER },
+            reason: { type: Type.STRING },
+          },
+          required: ['type'],
         },
       },
       {

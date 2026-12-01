@@ -131,3 +131,67 @@ test('multiplier limits ride on the buy, not the proposal request', () => {
   assert.equal(client.lastProposal().limit_order, undefined);
   assert.deepEqual(client.bought.at(-1).limitOrder, { stop_loss: 0.5, take_profit: 1.5 });
 });
+
+test('armPendingOrder requires auth and rejects a trigger on the wrong side of spot', () => {
+  const { terminal, client } = makeTerminal();
+  loadTape(terminal, 'R_75', tickTape(60, 2));
+  const spot = terminal.store.lastPrice('R_75');
+  client.auth = false;
+  assert.equal(terminal.armPendingOrder({ type: 'buy_stop', trigger: spot + 1, stake: 0.35, multiplier: 100 }).ok, false);
+  client.auth = true;
+  assert.equal(terminal.armPendingOrder({ type: 'buy_stop', trigger: spot - 1, stake: 0.35, multiplier: 100 }).ok, false);
+  const good = terminal.armPendingOrder({ type: 'buy_stop', trigger: spot + 1, stake: 0.35, multiplier: 100 });
+  assert.equal(good.ok, true);
+  assert.equal(good.order.side, 'up');
+  assert.equal(good.order.symbol, 'R_75');
+  assert.equal(terminal.pendingOrders.length, 1);
+  assert.equal(terminal.snapshot().pendingCount, 1);
+});
+
+test('a pending buy stop fires MULTUP only when price reaches the trigger', () => {
+  const { terminal, client } = makeTerminal();
+  loadTape(terminal, 'R_75', tickTape(60, 2));
+  const spot = terminal.store.lastPrice('R_75');
+  const { order } = terminal.armPendingOrder({ type: 'buy_stop', trigger: spot + 1, stake: 0.35, multiplier: 100 });
+  tick(terminal, 'R_75', spot + 0.5, 1_800_000_001);
+  assert.equal(client.proposals().length, 0);
+  assert.equal(terminal.pendingOrders.length, 1);
+  tick(terminal, 'R_75', order.trigger, 1_800_000_002);
+  assert.equal(client.lastProposal().contract_type, 'MULTUP');
+  assert.equal(terminal.pendingOrders.length, 0);
+});
+
+test('a pending sell limit fires MULTDOWN when price rises to the trigger', () => {
+  const { terminal, client } = makeTerminal();
+  loadTape(terminal, 'R_75', tickTape(60, 2));
+  const spot = terminal.store.lastPrice('R_75');
+  const { order } = terminal.armPendingOrder({ type: 'sell_limit', trigger: spot + 2, stake: 1, multiplier: 200 });
+  tick(terminal, 'R_75', order.trigger, 1_800_000_003);
+  const p = client.lastProposal();
+  assert.equal(p.contract_type, 'MULTDOWN');
+  assert.equal(p.multiplier, '200');
+  assert.equal(terminal.pendingOrders.length, 0);
+});
+
+test('cancelPendingOrder removes an armed order without touching the tape', () => {
+  const { terminal } = makeTerminal();
+  loadTape(terminal, 'R_75', tickTape(60, 2));
+  const spot = terminal.store.lastPrice('R_75');
+  const { order } = terminal.armPendingOrder({ type: 'buy_limit', trigger: spot - 1, stake: 0.35, multiplier: 100 });
+  assert.equal(terminal.cancelPendingOrder(order.id), true);
+  assert.equal(terminal.pendingOrders.length, 0);
+  assert.equal(terminal.cancelPendingOrder('missing'), false);
+});
+
+test('pending orders fire on their own symbol even when another market is selected', () => {
+  const { terminal, client } = makeTerminal();
+  loadTape(terminal, 'R_100', tickTape(60, 4));
+  loadTape(terminal, 'R_75', tickTape(60, 2));
+  const spot = terminal.store.lastPrice('R_100');
+  const { order } = terminal.armPendingOrder({ type: 'buy_stop', trigger: spot + 1, stake: 0.35, multiplier: 100, symbol: 'R_100' });
+  terminal.setSymbol('R_75');
+  tick(terminal, 'R_100', order.trigger, 1_800_000_004);
+  const p = client.lastProposal();
+  assert.equal(p.contract_type, 'MULTUP');
+  assert.equal(p.underlying_symbol, 'R_100');
+});

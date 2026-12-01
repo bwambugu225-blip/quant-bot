@@ -3,6 +3,7 @@ import { usePayout } from '../lib/usePayout.js';
 import { useProposal } from '../lib/useProposal.js';
 import { CURRENCY, DEFAULT_STAKE, money, venueMin, convert } from '../lib/format.js';
 import { decimalsFor, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
+import { PENDING_TYPES, pendingSpec, pendingTriggerPrice, validatePendingOrder } from '../lib/pendingOrders.js';
 import AiAutoPanel from './AiAutoPanel.jsx';
 
 // One-click execution sitting over the full-screen chart. It uses the same
@@ -13,6 +14,7 @@ export default function QuickTrade({
   accountCurrency = CURRENCY, displayCurrency = CURRENCY,
   barrier, stakeQuote = DEFAULT_STAKE, mode = 'touch', onMode, onExit,
   multiplier = 100, onMultiplierChange = () => {},
+  pendingOrders = [], onPending = () => ({}), onCancelPending = () => {},
   duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
   aiAuto = null, aiPlan = null, aiTrades = 0,
   onAiAutoToggle = () => {}, onAiConfidence = () => {}, onAiDistance = () => {}, onAiReset = () => {},
@@ -31,6 +33,37 @@ export default function QuickTrade({
   const setUnit = u => onDurationChange(duration, u);
   const setMultiplier = v => onMultiplierChange(v);
   const multPresets = React.useMemo(() => multiplierPresets(symbol), [symbol]);
+  const [orderType, setOrderType] = React.useState('market');
+  const [pendingTrigger, setPendingTrigger] = React.useState(null);
+  const [pendingPct, setPendingPct] = React.useState(0.25);
+  const [pendingErr, setPendingErr] = React.useState(null);
+  const pendingType = pendingSpec(orderType);
+  const isPending = orderType !== 'market';
+
+  const seedKey = React.useRef('');
+  React.useEffect(() => {
+    if (orderType === 'market' || !Number.isFinite(price)) return;
+    const key = `${orderType}|${symbol}|${pendingPct}`;
+    if (seedKey.current === key) return;
+    seedKey.current = key;
+    setPendingTrigger(pendingTriggerPrice(orderType, price, pendingPct, decimalsFor(symbol)));
+    setPendingErr(null);
+  }, [orderType, symbol, price, pendingPct]);
+
+  const applyPendingPct = p => {
+    setPendingPct(p);
+    setPendingErr(null);
+    if (Number.isFinite(price)) setPendingTrigger(pendingTriggerPrice(orderType, price, p, decimalsFor(symbol)));
+  };
+
+  const armPending = () => {
+    if (!auth) { onLogin?.(); return; }
+    const check = validatePendingOrder({ type: orderType, trigger: pendingTrigger, price, pip: decimalsFor(symbol) });
+    if (!check.ok) { setPendingErr(check.reason); return; }
+    setPendingErr(null);
+    const res = onPending({ type: orderType, trigger: check.trigger, stake, multiplier });
+    if (res && res.ok === false) setPendingErr(res.reason || 'Could not arm the order.');
+  };
 
   React.useEffect(() => {
     if (!multPresets.includes(multiplier)) setMultiplier(multPresets[0]);
@@ -144,18 +177,47 @@ export default function QuickTrade({
               <button key={v} type="button" className={`chip${multiplier === v ? ' is-on' : ''}`} onClick={() => setMultiplier(v)}>x{v}</button>
             ))}
           </div>
-          <div className="quick-trade__run">
-            <button className="quick-btn quick-btn--up" type="button" onClick={() => placeMultiplier('up')} disabled={auth && !ready}>
-              <span>LONG</span>
-              <b>{quoteText(longQuote)}</b>
-              <i>x{multiplier}</i>
-            </button>
-            <button className="quick-btn quick-btn--down" type="button" onClick={() => placeMultiplier('down')} disabled={auth && !ready}>
-              <span>SHORT</span>
-              <b>{quoteText(shortQuote)}</b>
-              <i>x{multiplier}</i>
-            </button>
+          <div className="quick-trade__row">
+            <button type="button" className={`chip${orderType === 'market' ? ' is-on' : ''}`} onClick={() => setOrderType('market')}>Market</button>
+            {PENDING_TYPES.map(t => (
+              <button key={t.id} type="button" className={`chip${orderType === t.id ? ' is-on' : ''}`} onClick={() => setOrderType(t.id)}>{t.label}</button>
+            ))}
           </div>
+          {isPending && pendingType ? (
+            <>
+              <div className="quick-trade__row">
+                {[0.1, 0.25, 0.5, 1, 2].map(p => (
+                  <button key={p} type="button" className={`chip${pendingPct === p ? ' is-on' : ''}`} onClick={() => applyPendingPct(p)}>{p}%</button>
+                ))}
+              </div>
+              <div className="quick-trade__run" style={{ gridTemplateColumns: '1fr' }}>
+                <button
+                  type="button"
+                  className={`quick-btn ${pendingType.side === 'up' ? 'quick-btn--up' : 'quick-btn--down'}`}
+                  onClick={armPending}
+                  disabled={(auth && !ready) || pendingTrigger == null}
+                >
+                  <span>{pendingType.label.toUpperCase()}</span>
+                  <b>{pendingTrigger != null ? `@ ${Number(pendingTrigger).toFixed(pip)}` : 'SET TRIGGER'}</b>
+                  <i>{pendingType.side === 'up' ? 'LONG' : 'SHORT'}</i>
+                </button>
+              </div>
+              {pendingErr && <div className="chat__error">{pendingErr}</div>}
+            </>
+          ) : (
+            <div className="quick-trade__run">
+              <button className="quick-btn quick-btn--up" type="button" onClick={() => placeMultiplier('up')} disabled={auth && !ready}>
+                <span>LONG</span>
+                <b>{quoteText(longQuote)}</b>
+                <i>x{multiplier}</i>
+              </button>
+              <button className="quick-btn quick-btn--down" type="button" onClick={() => placeMultiplier('down')} disabled={auth && !ready}>
+                <span>SHORT</span>
+                <b>{quoteText(shortQuote)}</b>
+                <i>x{multiplier}</i>
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -163,6 +225,7 @@ export default function QuickTrade({
         {activeMode === 'touch'
           ? `${barrier != null ? `barrier ${Number(barrier).toFixed(pip)}` : 'no barrier'} · stake ${money(stake, quoteCurrency, displayCurrency)}`
           : `stake ${money(stake, quoteCurrency, displayCurrency)} · leverage x${multiplier}`}
+        {pendingOrders.length > 0 ? ` · ${pendingOrders.length} pending` : ''}
         {!auth ? <b> · log in to place</b> : !ready ? <b> · connecting…</b> : null}
       </div>
     </div>

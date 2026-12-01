@@ -20,10 +20,12 @@ no Deriv UI packages. The watchlist carries all 61 supported markets.
 
 The old strategy builder, backtester, single-market strategy engines, scan/tune
 engines, marketing clone, payments paths and the `bot.html` dashboard are gone.
-Execution is manual by default. The only automated path is **AI auto**, which is
-off until armed, uses a fresh AI read, and is limited to Touch / No Touch. What
-remains is charting, the live read, market-structure analysis, a deterministic
-cross-market setup scan and Touch / No Touch + Multipliers execution.
+Execution is manual by default, with locally armed Buy Stop / Sell Stop / Buy
+Limit / Sell Limit entries that fire when price reaches the trigger. The only
+strategy automation is **AI auto**, which is off until armed, uses a fresh AI
+read, and is limited to Touch / No Touch. What remains is charting, the live
+read, market-structure analysis, a deterministic cross-market setup scan and
+Touch / No Touch + Multipliers execution.
 
 ## deriv-replica
 
@@ -219,8 +221,9 @@ exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
   confidence slider, distance override, trade count and reset. The chart's AI
   card shows an `AUTO` badge while armed.
 - **The assistant can arm it, never order.** `ASSISTANT_TOOLS` has
-  `set_ai_auto` (enabled, optional `min_confidence`) but no order tool. The
-  assistant system prompt keeps execution behind the gate.
+  `set_ai_auto` (enabled, optional `min_confidence`) and
+  `propose_pending_order`, which only stages a stop or limit entry for
+  confirmation. The assistant system prompt keeps execution behind the gate.
 - **`marketWatch.js` is a deterministic scan.** While the watchlist is open,
   `App.jsx` runs `analyzePriceAction` over every subscribed market every 12s,
   keeps confirmed/armed/late setups with a bias, and ranks them by quality plus
@@ -255,9 +258,25 @@ offers no return at that distance (usual for No Touch at a far barrier).
 `terminal.js` is the execution state: market data, selection, session
 bookkeeping, proposal → buy → contract settlement, proposal timeout and rolling
 execution-latency stats. It persists the selected market/timeframe and survives
-a reload. It has **no automatic execution path**; every order comes from the manual desk or
-the full-screen one-click strip. `useTerminal` owns the client, the session
-restore/refresh and the React snapshot.
+a reload. Orders come from the manual desk, the full-screen one-click strip or a
+triggered pending order; there is no strategy engine. `useTerminal` owns the
+client, the session restore/refresh and the React snapshot.
+
+### Pending stop / limit entries
+
+`pendingOrders.js` maps four local order types — `buy_stop`, `sell_stop`,
+`buy_limit`, `sell_limit` — to a direction and a trigger side.
+`validatePendingOrder` rejects a trigger on the wrong side of spot (rounded to
+the symbol's pip) and `pendingHit` fires on a cross. `terminal.armPendingOrder`
+persists armed orders in `deriv_pending_orders`; `_scanPending` runs on every
+tick for the order's own symbol (even when another market is selected) and
+places the matching `MULTUP` / `MULTDOWN` market order through `placeMultiplier`.
+It waits while the socket is down or a proposal is in flight, so only one entry
+fires at a time. Pending orders are Multipliers only: the venue has no
+pending-order API, and Touch is an expiring contract. The desk and the
+full-screen strip both show the trigger, percent presets and the pending list.
+An AI proposal is staged behind a confirmation modal in `App.jsx` and is only
+armed when the trader clicks it.
 
 ## Price action and live structure
 
@@ -359,7 +378,8 @@ Suites: `symbols.test.mjs` (61-market catalogue, pip sizes, modes and ladders),
 `volume.test.mjs`, `studies.test.mjs` (registry → study → series resolution),
 `priceAction.test.mjs` (structure, swing labels, FVG, confirmed/armed/late, no
 look-ahead), `chartView.test.mjs`, `contracts.test.mjs` (touch mapping, barrier derivation,
-percentage round-trip, proposal), `money.test.mjs` (KES/USD display, venue
+percentage round-trip, proposal), `pendingOrders.test.mjs` (stop/limit geometry
+and trigger crossing), `money.test.mjs` (KES/USD display, venue
 minimum), `aiFallback.test.mjs` (Gemini → local fallback),
 `aiTrader.test.mjs` (confidence/risk gate, barrier side, cooldowns and staleness),
 `marketWatch.test.mjs` (setup scoring and ranking),

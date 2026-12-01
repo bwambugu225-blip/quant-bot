@@ -159,6 +159,8 @@ export function localAssistantTurn({ messages = [], context = {}, candles = [], 
   const rawText = String(lastUser?.content || '').trim();
   const q = rawText.toLowerCase();
   const toolCalls = [];
+  const pendingPhrase = q.match(/\b(buy|sell)\s*(stop|limit)\b/i);
+  const pendingMatch = pendingPhrase && (/\d/.test(q) || /\b(place|set|arm|enter)\b/.test(q)) ? pendingPhrase : null;
 
   // 1. Market switching
   if (/(switch|open|change|select|load|go to|market)\b/i.test(q)) {
@@ -200,12 +202,12 @@ export function localAssistantTurn({ messages = [], context = {}, candles = [], 
 
   // 4. Barrier % or absolute price
   const pctMatch = q.match(/(\d+(?:\.\d+)?)\s*%\s*(above|below|up|down)?/i);
-  if (pctMatch && /\b(barrier|target|set|above|below)\b/i.test(q)) {
+  if (pctMatch && !pendingMatch && /\b(barrier|target|set|above|below)\b/i.test(q)) {
     const dir = pctMatch[2] === 'below' || pctMatch[2] === 'down' || /\bbelow\b/.test(q) ? 'below' : 'above';
     toolCalls.push(makeToolCall('set_barrier_percent', { percent: Number(pctMatch[1]), direction: dir }));
   } else {
     const absMatch = q.match(/\bbarrier\s*(?:to|at|=)?\s*(\d+(?:\.\d+)?)/i);
-    if (absMatch) toolCalls.push(makeToolCall('set_barrier', { price: Number(absMatch[1]) }));
+    if (absMatch && !pendingMatch) toolCalls.push(makeToolCall('set_barrier', { price: Number(absMatch[1]) }));
   }
 
   // 5. Stake / Multiplier / Mode
@@ -216,7 +218,23 @@ export function localAssistantTurn({ messages = [], context = {}, candles = [], 
   if (/\bmultiplier(s)?\b/i.test(q) && /\b(mode|switch|use)\b/i.test(q)) toolCalls.push(makeToolCall('set_trade_mode', { mode: 'multiplier' }));
   if (/\btouch\b/i.test(q) && /\b(mode|switch|use)\b/i.test(q)) toolCalls.push(makeToolCall('set_trade_mode', { mode: 'touch' }));
 
-  // 6. AI Auto arm/disarm
+  // 6. Pending stop / limit entries (staged for confirmation, never placed here)
+  if (pendingMatch) {
+    const type = `${pendingMatch[1].toLowerCase()}_${pendingMatch[2].toLowerCase()}`;
+    const pctArg = q.match(/(\d+(?:\.\d+)?)\s*%/);
+    const absArg = q.match(/\b(?:at|@|=)\s*(\d+(?:\.\d+)?)/i);
+    const args = {
+      type,
+      ...(pctArg ? { percent: Number(pctArg[1]) } : absArg ? { trigger: Number(absArg[1]) } : { percent: 0.25 }),
+    };
+    const pendingStake = q.match(/\bstake\s*(?:to|at|=)?\s*(\d+(?:\.\d+)?)/i);
+    if (pendingStake) args.stake = Number(pendingStake[1]);
+    const pendingMult = q.match(/\b(?:multiplier|leverage|x)\s*(\d+)/i);
+    if (pendingMult) args.multiplier = Number(pendingMult[1]);
+    toolCalls.push(makeToolCall('propose_pending_order', args));
+  }
+
+  // 7. AI Auto arm/disarm
   if (/\b(disarm|stop|disable|off)\b.*\b(ai\s*auto|auto)\b|\b(ai\s*auto|auto)\b.*\b(off|disable|disarm)\b/i.test(q)) {
     toolCalls.push(makeToolCall('set_ai_auto', { enabled: false }));
   } else if (/\b(arm|enable|start|on)\b.*\b(ai\s*auto|auto)\b/i.test(q)) {

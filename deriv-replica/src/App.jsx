@@ -12,6 +12,7 @@ import {
   multiplierPresets, touchPresets,
 } from './lib/symbols.js';
 import { barrierFromPercent, multiplierLimitFromPrices } from './lib/contracts.js';
+import { pendingSpec, pendingTriggerPrice, validatePendingOrder } from './lib/pendingOrders.js';
 import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
 import { studyKey, defaultStudy } from './lib/studies.js';
 import { analyzePriceAction } from './lib/priceAction.js';
@@ -64,6 +65,7 @@ export default function App() {
   const [drawingsBySym, setDrawingsBySym] = React.useState(loadDrawings);
   const [watchOpen, setWatchOpen] = React.useState(loadWatch);
   const [displayCurrency, setDisplayCurrency] = React.useState(loadCurrency);
+  const [pendingConfirm, setPendingConfirm] = React.useState(null);
   const [showInsight, setShowInsight] = React.useState(true);
   const [barrier, setBarrier] = React.useState(null);
   const [barrierLocked, setBarrierLocked] = React.useState(false);
@@ -436,6 +438,31 @@ export default function App() {
           }));
           return done(enabled ? 'AI auto armed. It will trade a fresh high-confidence Touch / No Touch read.' : 'AI auto disarmed.');
         }
+        case 'propose_pending_order': {
+          if (!state?.loggedIn) return fail('Log in to propose a pending order.');
+          if (!modesFor(activeSym).includes('multiplier')) return fail('Pending stop/limit orders need a Multipliers market.');
+          const type = String(args.type || '').toLowerCase();
+          const spec = pendingSpec(type);
+          if (!spec) return fail('Unknown order type. Use buy_stop, sell_stop, buy_limit or sell_limit.');
+          const spot = Number(price);
+          let trigger = Number(args.trigger);
+          if (!Number.isFinite(trigger) && Number.isFinite(+args.percent)) {
+            trigger = pendingTriggerPrice(type, spot, +args.percent, pipSize(activeSym));
+          }
+          const check = validatePendingOrder({ type, trigger, price: spot, pip: pipSize(activeSym) });
+          if (!check.ok) return fail(check.reason);
+          const stake = Math.max(venueMin(quoteCur, 'multiplier', activeInfo.group), Number(args.stake) || stakeQuote);
+          const mult = Number.isFinite(+args.multiplier) ? Math.max(1, Math.round(+args.multiplier)) : multiplier;
+          setPendingConfirm({
+            type, trigger: check.trigger, side: check.side, stake, multiplier: mult,
+            symbol: activeSym, source: 'ai',
+            reason: String(args.reason || '').slice(0, 160),
+          });
+          return {
+            ok: true, needsConfirmation: true,
+            message: `Proposed ${spec.label} on ${activeSym} at ${check.trigger}. Confirm to arm it — nothing is placed until you do.`,
+          };
+        }
         case 'set_stake': {
           const min = venueMin(quoteCur, tradeMode, activeInfo.group);
           const amount = Math.max(min, Number(args.amount) || min);
@@ -712,6 +739,9 @@ export default function App() {
                 onMultiplier={order => terminal.placeMultiplier(order)}
                 multiplier={multiplier}
                 onMultiplierChange={setMultiplier}
+                pendingOrders={state?.pendingOrders ?? []}
+                onPending={order => terminal.armPendingOrder(order)}
+                onCancelPending={id => terminal.cancelPendingOrder(id)}
                 duration={touchDuration}
                 unit={touchUnit}
                 onDurationChange={(d, u) => { setTouchDuration(d); setTouchUnit(u); }}
@@ -764,6 +794,9 @@ export default function App() {
                 onClose={id => terminal.closePosition(id)}
                 multiplier={multiplier}
                 onMultiplierChange={setMultiplier}
+                pendingOrders={state?.pendingOrders ?? []}
+                onPending={order => terminal.armPendingOrder(order)}
+                onCancelPending={id => terminal.cancelPendingOrder(id)}
                 duration={touchDuration}
                 unit={touchUnit}
                 onDurationChange={(d, u) => { setTouchDuration(d); setTouchUnit(u); }}
@@ -828,6 +861,35 @@ export default function App() {
         }}
       />
       {!chatOpen && <button className="chat-fab" onClick={() => setChatOpen(true)} type="button" title="Open AI trading assistant">AI</button>}
+      {pendingConfirm && (
+        <Modal title="Confirm AI pending order" onClose={() => setPendingConfirm(null)} width={430}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12 }}>
+            <p style={{ margin: 0, color: 'var(--text-dim)' }}>
+              The assistant proposed an entry. Nothing is placed until you confirm.
+            </p>
+            <div style={{ fontFamily: 'var(--mono)', display: 'grid', gap: 4 }}>
+              <div>{pendingSpec(pendingConfirm.type)?.label} · {pendingConfirm.symbol}</div>
+              <div>trigger {Number(pendingConfirm.trigger).toFixed(pipSize(pendingConfirm.symbol))}</div>
+              <div>stake {money(pendingConfirm.stake, state?.currency || 'USD', displayCurrency)} · x{pendingConfirm.multiplier} · {pendingConfirm.side === 'up' ? 'LONG' : 'SHORT'}</div>
+              {pendingConfirm.reason && <div style={{ color: 'var(--text-mute)' }}>{pendingConfirm.reason}</div>}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                className="btn btn--primary"
+                type="button"
+                onClick={() => {
+                  if (pendingConfirm.symbol && pendingConfirm.symbol !== symbol) terminal.setSymbol(pendingConfirm.symbol);
+                  if (tradeMode !== 'multiplier') setTradeMode('multiplier');
+                  const res = terminal.armPendingOrder(pendingConfirm);
+                  setPendingConfirm(null);
+                  if (res && res.ok === false) terminal.toast(res.reason || 'Could not arm the order', 'w');
+                }}
+              >ARM ORDER</button>
+              <button className="btn" type="button" onClick={() => setPendingConfirm(null)}>Cancel</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {logOpen && (
         <Modal title="Connection & trade log" onClose={() => setLogOpen(false)} width={720}>
           <div style={{ maxHeight: '62vh', overflow: 'auto' }}><Logs logs={logs} /></div>

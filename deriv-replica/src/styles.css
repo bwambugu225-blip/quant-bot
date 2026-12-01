@@ -447,8 +447,9 @@ input, select { font-family: inherit; font-variant-numeric: tabular-nums; }
 .trade-btn--notouch { background: var(--down); color: var(--down-ink); border-color: var(--down); }
 .trade-btn:not(:disabled):hover { filter: brightness(1.06); }
 .trade-btn__label { font-size: 13px; font-weight: 900; letter-spacing: .04em; text-transform: uppercase; line-height: 1.1; }
-.trade-btn__sub { font-family: var(--mono); font-size: 9px; opacity: .78; }
+.trade-btn__sub { font-family: var(--mono); font-size: 9px; opacity: .78; white-space: nowrap; }
 .trade-btn__pct { position: absolute; top: 8px; right: 9px; font-family: var(--mono); font-size: 10px; font-weight: 800; opacity: .8; }
+.trade-btn--pending .trade-btn__label { padding-right: 42px; font-size: 12px; line-height: 1.15; }
 .trade-btn--up { background: linear-gradient(175deg, #4ce3b0 0%, #1cae7c 100%); color: #042016; border-color: #35cf9b; }
 .trade-btn--down { background: linear-gradient(175deg, #ff7b87 0%, #df3d50 100%); color: #260406; border-color: #ff6a78; }
 .trade-mode { margin-top: 9px; }
