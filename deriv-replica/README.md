@@ -3,7 +3,7 @@
 A chart-first desk for **Deriv's multi-asset catalogue**: synthetic indices,
 forex, commodities, stock indices and crypto — 61 markets. It imports 10,000
 ticks per market, builds candles on a 19-timeframe ladder and fixed tick-count
-bars, draws a live AI read, its nearest levels and live market-structure marks,
+bars, draws a Groq AI read, its nearest levels and live market-structure marks,
 and places **manual Touch / No Touch and Multipliers** contracts. A full-screen
 chart mode adds one-click execution for both families without leaving the chart.
 Money is shown in **KES**; the default Touch stake is **KES 0.35** (Multipliers
@@ -24,18 +24,19 @@ next tick.
   Parabolic SAR overlays; every registry indicator can be added as a
   price-scale study or its own pane via **+ Indicator**; horizontal and trend
   line drawings stay per symbol in `localStorage`.
-- **Live AI read on the chart.** A floating card states the measured bias
-  (`BULLISH` / `BEARISH` / `NEUTRAL`), conviction, four factors (trend,
-  momentum, volatility, location), the evidence sentence and the play it
-  implies. Nearest swing **resistance / support** are drawn on the price plot.
-  The card collapses to a pill, the `AI READ` chip hides it, and **Use** sets
-  the trade barrier to the play.
+- **Groq AI read on the chart.** A floating card states the bias (`BULLISH` /
+  `BEARISH` / `NEUTRAL`), confidence, four factors (trend, momentum, volatility,
+  key levels) and the evidence. Add a Groq key from the header; without one the
+  card asks you to connect rather than showing a rule-based substitute. Nearest
+  swing **resistance / support** are drawn on the price plot. The card collapses
+  to a pill, the `AI READ` chip hides it, and **Use** sets the trade barrier to
+  the play.
 - **Market structure on the chart.** Confirmed pivots are labelled
   `HH / HL / LH / LL`; support and resistance are drawn as labelled lines and
   break-of-structure (`BOS`) / change-of-character (`CHoCH`) levels are marked
   with their price. The AI card repeats the structure read.
 - **Full-screen chart + one-click trades.** `⛶` hides the shell and shows the
-  chart, AI read and one-click execution. Touch / No Touch quotes 1m–1h on
+  chart, AI read and one-click execution. Touch / No Touch quotes 2m–1h on
   synthetics (2m minimum), 1d–30d on forex/commodities and 7d–90d on indices;
   Multipliers show
   live commission and leverage. Both share the desk's barrier, stake and mode;
@@ -84,17 +85,20 @@ src/
     Watchlist.jsx       searchable market watch
     TradePanel.jsx      Touch / Multipliers ticket + open / recent positions
     QuickTrade.jsx      one-click strip for the full-screen chart
+    ChatPanel.jsx       Groq assistant with desk tools
+    GroqSettings.jsx    local API-key settings
     StatusBar.jsx       feed health, tick rate/age, import, session P&L
     Modals.jsx          Modal, LoginModal, IndicatorPicker, Logs
   lib/
     derivClient.js      public market WS + authed trading WS + reconnect/health
     oauth.js            OAuth 2.0 PKCE (authorize URL, token exchange, refresh)
     symbols.js          61-market catalogue, pip size, modes, expiries, leverage
-    marketStore.js      1000-tick import, candles for every timeframe, tick bars
+    marketStore.js      10,000-tick import, candles for every timeframe, tick bars
     indicators.js       the indicator library (classic TA + quantitative family)
     indicatorRegistry.js registry used by studies and the picker
     studies.js          study definitions and series resolution
-    insight.js          the live chart read: ATR-normalised factor vote + levels
+    groq.js             Groq analysis + assistant, key storage, throttling
+    aiContext.js        compact candle/setup context and strict JSON validation
     contracts.js        Touch/Multipliers vocabulary, barriers + proposal building
     terminal.js         execution state: proposal → buy → settlement, session
     useProposal.js      full proposal quote (commission / stop-out)
@@ -117,9 +121,11 @@ authenticated trading socket.
   revives on focus / online / visibility. Deriv caps one socket at 40
   subscriptions, so the terminal transparently spreads 61 markets over a second
   public socket; the selected market is always subscribed first.
-- **The AI read is rule-based and transparent.** Seven factors vote in ATR
-  units, so the read is scale-free across R_75 and JD100; a range-bound tape is
-  capped below trend-grade conviction. It describes the sample on screen.
+- **The Groq AI read is model-generated, not a promise.** The app sends the last
+  120 bars, live price, structure setup and indicators to Groq and validates a
+  strict JSON reply. It is throttled to one call per closed bar; without a key
+  the card asks you to connect instead of showing a rule-based substitute. It
+  describes the sample on screen.
 - **Price precision follows the market.** `decimalsFor(sym)` is the single
   source for quote, barrier, axis and level formatting.
 - **Move volume.** Deriv publishes no traded volume; `volume.js` derives it from
@@ -136,8 +142,9 @@ deterministic tick tapes and a fake client; only the socket boundary is faked.
 Suites cover the 61-market catalogue and its modes/ladders, the store and tick
 bars, the indicator library and the quantitative family, studies, the chart
 window maths, Touch and Multiplier contracts, KES money and Multiplier minimums,
-the live insight engine, terminal execution state (including MULTUP/MULTDOWN and
-market-sell closing) and the connection layer (including second-socket overflow).
+the Groq assistant's no-order-tool guard, terminal execution state (including
+MULTUP/MULTDOWN and market-sell closing) and the connection layer (including
+second-socket overflow).
 
 ## Deployment
 

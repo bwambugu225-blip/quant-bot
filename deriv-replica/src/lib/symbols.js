@@ -48,8 +48,6 @@ export const SYMBOLS = [
   // ── Commodities ────────────────────────────────────────────────────────
   { sym: 'frxXAGUSD', name: 'Silver/USD', pip: 4, group: 'commodities' },
   { sym: 'frxXAUUSD', name: 'Gold/USD', pip: 2, group: 'commodities' },
-  { sym: 'frxXPDUSD', name: 'Palladium/USD', pip: 2, group: 'commodities' },
-  { sym: 'frxXPTUSD', name: 'Platinum/USD', pip: 2, group: 'commodities' },
   // ── Stock indices ──────────────────────────────────────────────────────
   { sym: 'OTC_AEX', name: 'Netherlands 25', pip: 2, group: 'indices' },
   { sym: 'OTC_AS51', name: 'Australia 200', pip: 2, group: 'indices' },
@@ -74,7 +72,9 @@ export const SYMBOLS = [
   { sym: 'R_100', name: 'Volatility 100 Index', pip: 2, group: 'volatility', ticks: '2s' },
   // ── Volatility (1s cadence) ────────────────────────────────────────────
   { sym: '1HZ10V', name: 'Volatility 10 (1s) Index', pip: 2, group: 'volatility1s', ticks: '1s' },
+  { sym: '1HZ15V', name: 'Volatility 15 (1s) Index', pip: 3, group: 'volatility1s', ticks: '1s' },
   { sym: '1HZ25V', name: 'Volatility 25 (1s) Index', pip: 2, group: 'volatility1s', ticks: '1s' },
+  { sym: '1HZ30V', name: 'Volatility 30 (1s) Index', pip: 3, group: 'volatility1s', ticks: '1s' },
   { sym: '1HZ50V', name: 'Volatility 50 (1s) Index', pip: 2, group: 'volatility1s', ticks: '1s' },
   { sym: '1HZ75V', name: 'Volatility 75 (1s) Index', pip: 2, group: 'volatility1s', ticks: '1s' },
   { sym: '1HZ100V', name: 'Volatility 100 (1s) Index', pip: 2, group: 'volatility1s', ticks: '1s' },
@@ -97,6 +97,7 @@ const MODES_BY_GROUP = {
   indices: ['touch'],
   crypto: ['multiplier'],
 };
+const NON_SYNTHETIC_GROUPS = new Set(['forex', 'commodities', 'indices', 'crypto']);
 const MULTIPLIER_PRESETS_BY_GROUP = {
   forex: [100, 200, 300, 500, 800],
   commodities: [100, 200, 300, 500, 800],
@@ -135,6 +136,30 @@ export function tickSeconds(sym) {
 // by market, so the desk keeps this capability map beside the catalogue.
 export function modesFor(sym) {
   return MODES_BY_GROUP[symbolInfo(sym).group] || ['touch', 'multiplier'];
+}
+
+export function isSynthetic(sym) {
+  return !NON_SYNTHETIC_GROUPS.has(symbolInfo(sym).group);
+}
+
+// The venue's minimum Touch stake is 0.50 USD outside the synthetic indices;
+// Multipliers always start at 1 USD.
+export function minStakeUsd(sym, mode = 'touch') {
+  if (mode === 'multiplier') return 1;
+  return isSynthetic(sym) ? 0.35 : 0.5;
+}
+
+// Stock-index barriers are published as whole numbers even though the price is
+// shown with two decimals. Keep the barrier precision separate from display.
+export function barrierDecimals(sym) {
+  return symbolInfo(sym).group === 'indices' ? 0 : pipSize(sym);
+}
+
+// Non-synthetic Touch markets need a wider default barrier: a 0.25% box can be
+// too close to quote a return on daily contracts, while 1% is so far away that
+// No Touch often has no return. 0.5% quotes both sides on the venue.
+export function defaultTouchPct(sym) {
+  return isSynthetic(sym) ? 0.25 : 0.5;
 }
 
 // Multiplier values accepted by the venue for this family. The exact ladder is

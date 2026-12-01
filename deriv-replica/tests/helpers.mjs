@@ -64,8 +64,8 @@ export class FakeClient {
     return true;
   }
 
-  buy(id, price) {
-    this.bought.push({ id, price });
+  buy(id, price, limitOrder = null) {
+    this.bought.push({ id, price, limitOrder });
     if (this.autoTrade) {
       this.emit('message', { msg_type: 'buy', buy: { contract_id: 9001, buy_price: price, payout: price * 1.9 } });
     }

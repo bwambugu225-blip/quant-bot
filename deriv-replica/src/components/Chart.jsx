@@ -5,7 +5,7 @@ import {
 import { DEFAULT_BARS, clamp, visibleWindow, zoomWindow, panWindow } from '../lib/chartView.js';
 import { operandSeries, INDICATORS } from '../lib/indicatorRegistry.js';
 import { STUDY_COLORS } from '../lib/studies.js';
-import { decimalsFor } from '../lib/symbols.js';
+import { decimalsFor, barrierDecimals } from '../lib/symbols.js';
 
 // A dependency-free SVG chart: candles, Heikin Ashi, line or area, with optional
 // EMA/SMA/Bollinger/SuperTrend/VWAP/PSAR overlays, a volume histogram, any number
@@ -57,11 +57,12 @@ const fmtT = epoch => {
 const isNum = v => v != null && Number.isFinite(v);
 
 export default function Chart({
-  candles, symbol, mode = 'candles', overlays = [], studies = [],
+  candles, symbol, price = null, mode = 'candles', overlays = [], studies = [],
   onRemoveStudy, onRemoveOverlay, drawings = [], onAddDrawing, onClearDrawings,
   tool = 'cursor', barrier = null, pickBarrier = false, onPickPrice,
   insight = null, setup = null, showInsight = true, onApplyPlay, onBarrierChange = null,
-  fullscreen = false, onToggleFullscreen = null,
+  fullscreen = false, onToggleFullscreen = null, onAddPositionBox = null, onToolChange = null,
+  aiStatus = 'off', aiError = null, onOpenAi = null, onRefreshAi = null,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
@@ -75,10 +76,15 @@ export default function Chart({
   const [barrierDragging, setBarrierDragging] = React.useState(false);
   const barrierDragRef = React.useRef(false);
   const [pendingTrend, setPendingTrend] = React.useState(null);
+  const [boxDraft, setBoxDraft] = React.useState(null);
+  const boxRef = React.useRef(null);
+  const scrollDragRef = React.useRef(false);
+  const scrollTrackRef = React.useRef(null);
   const dragRef = React.useRef(null);
   const pinchRef = React.useRef(null);
   const geomRef = React.useRef(null);
   const dp = decimalsFor(symbol);
+  const barrierPip = barrierDecimals(symbol);
 
   const total = candles.length;
   const win = visibleWindow({ total, bars, endIdx, follow });
@@ -102,7 +108,7 @@ export default function Chart({
   const subStudySeries = React.useMemo(() => subStudies.map(resolveStudy), [subStudies, candles]);
 
   const geom = React.useMemo(() => {
-    const padL = 10, padR = 64, padT = 28, padB = 22;
+    const padL = 18, padR = 78, padT = 28, padB = 22;
     const totalPlot = h - padT - padB;
     const gap = 8;
     const [lo, hi] = (() => {
@@ -224,7 +230,7 @@ export default function Chart({
     if (!geom || !wrapRef.current) return null;
     const rect = wrapRef.current.getBoundingClientRect();
     const frac = clamp((clientY - rect.top - geom.padT) / geom.mainH, 0, 1);
-    return +(geom.hi - frac * (geom.hi - geom.lo)).toFixed(dp);
+    return +(geom.hi - frac * (geom.hi - geom.lo)).toFixed(barrierPip);
   };
   const epochAt = clientX => {
     if (!geom || !wrapRef.current) return null;
@@ -235,7 +241,8 @@ export default function Chart({
     return Math.round(eFirst + frac * (eLast - eFirst));
   };
 
-  const drawingMode = tool === 'hline' || tool === 'trend';
+  const boxMode = tool === 'longbox' || tool === 'shortbox';
+  const drawingMode = tool === 'hline' || tool === 'trend' || boxMode;
 
   const startBarrierDrag = e => {
     if (!onBarrierChange) return;
@@ -265,7 +272,19 @@ export default function Chart({
 
   const onDown = e => {
     if (!geom || (e.button != null && e.button !== 0)) return;
-    if (e.target && e.target.closest && e.target.closest('.chart-tools, .chart-legend, .ai-card')) return;
+    if (e.target && e.target.closest && e.target.closest('.chart-tools, .chart-legend, .ai-card, .chart-scrollbar')) return;
+    if (boxMode) {
+      const pt = { epoch: epochAt(e.clientX), price: priceAt(e.clientY) };
+      if (pt.epoch == null || pt.price == null) return;
+      const draft = { side: tool === 'longbox' ? 'long' : 'short', from: pt, to: pt, moved: false, originX: e.clientX, originY: e.clientY };
+      boxRef.current = draft;
+      setBoxDraft(draft);
+      setPanning(false);
+      if (e.currentTarget.setPointerCapture && e.pointerId != null) {
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      }
+      return;
+    }
     dragRef.current = { x: e.clientX, y: e.clientY, end, follow, barWidth, moved: false };
     if (e.currentTarget.setPointerCapture && e.pointerId != null) {
       try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
@@ -274,6 +293,17 @@ export default function Chart({
   };
 
   const onMove = e => {
+    const draft = boxRef.current;
+    if (draft) {
+      const pt = { epoch: epochAt(e.clientX), price: priceAt(e.clientY) };
+      if (pt.epoch != null && pt.price != null) {
+        const moved = draft.moved || Math.abs(e.clientX - (draft.originX ?? e.clientX)) > 4 || Math.abs(e.clientY - (draft.originY ?? e.clientY)) > 4;
+        const next = { ...draft, to: pt, moved };
+        if (draft.originX == null) { next.originX = e.clientX; next.originY = e.clientY; }
+        boxRef.current = next;
+        setBoxDraft(next);
+      }
+    }
     const d = dragRef.current;
     if (d) {
       if (Math.abs(e.clientX - d.x) > 4 || Math.abs(e.clientY - d.y) > 4) d.moved = true;
@@ -292,6 +322,22 @@ export default function Chart({
     setPanning(false);
     if (e && e.currentTarget.releasePointerCapture && e.pointerId != null) {
       try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    }
+    const draft = boxRef.current;
+    if (draft) {
+      boxRef.current = null;
+      setBoxDraft(null);
+      if (!draft.moved || !geom) return;
+      const high = Math.max(draft.from.price, draft.to.price);
+      const low = Math.min(draft.from.price, draft.to.price);
+      const entry = Number.isFinite(price) ? price : (view[view.length - 1]?.close ?? null);
+      const target = draft.side === 'long' ? high : low;
+      const stop = draft.side === 'long' ? low : high;
+      const fromEpoch = Math.min(draft.from.epoch, draft.to.epoch);
+      const toEpoch = Math.max(draft.from.epoch, draft.to.epoch);
+      onAddPositionBox?.({ kind: 'position', side: draft.side, entry, stop, target, fromEpoch, toEpoch });
+      onToolChange?.('cursor');
+      return;
     }
     if (!d || d.moved || !geom) return;
     // A click (not a drag) with a drawing tool or the barrier picker active.
@@ -364,6 +410,33 @@ export default function Chart({
   const trendCursor = pendingTrend && geom && cursor
     ? { x1: geom.xEpoch(pendingTrend.epoch), y1: geom.y(pendingTrend.price), x2: cursor.x - wrapRef.current.getBoundingClientRect().left, y2: cursor.y - wrapRef.current.getBoundingClientRect().top }
     : null;
+
+  const maxStart = Math.max(0, total - visBars);
+  const scrollToX = clientX => {
+    const r = scrollTrackRef.current?.getBoundingClientRect();
+    if (!r || maxStart <= 0) return;
+    const frac = clamp((clientX - r.left) / r.width, 0, 1);
+    const s = Math.round(frac * maxStart);
+    applyWindow(visBars, Math.min(total, s + visBars));
+  };
+  const startScroll = e => {
+    e.stopPropagation();
+    e.preventDefault();
+    scrollDragRef.current = true;
+    if (e.currentTarget.setPointerCapture && e.pointerId != null) {
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* already released */ }
+    }
+    scrollToX(e.clientX);
+  };
+  const moveScroll = e => { if (scrollDragRef.current) { e.stopPropagation(); scrollToX(e.clientX); } };
+  const endScroll = e => {
+    if (!scrollDragRef.current) return;
+    e.stopPropagation();
+    scrollDragRef.current = false;
+    if (e.currentTarget.releasePointerCapture && e.pointerId != null) {
+      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    }
+  };
 
   const wrapperClass = `chartwrap${panning ? ' is-panning' : ''}${drawingMode ? ' is-drawing' : ''}${pickBarrier ? ' is-picking' : ''}${barrierDragging ? ' is-barrier-drag' : ''}`;
   const showBarrier = barrier != null && geom && Number.isFinite(+barrier);
@@ -546,10 +619,45 @@ export default function Chart({
                   </g>
                 );
               }
+              if (d.kind === 'position') {
+                const long = d.side === 'long';
+                const x1 = clamp(geom.xEpoch(Math.min(d.fromEpoch, d.toEpoch)), geom.padL, w - geom.padR);
+                const x2 = clamp(geom.xEpoch(Math.max(d.fromEpoch, d.toEpoch)), geom.padL, w - geom.padR);
+                const yT = clamp(geom.y(d.target), geom.padT, geom.padT + geom.mainH);
+                const yS = clamp(geom.y(d.stop), geom.padT, geom.padT + geom.mainH);
+                const yE = clamp(geom.y(d.entry), geom.padT, geom.padT + geom.mainH);
+                const color = long ? 'var(--up)' : 'var(--down)';
+                const left = Math.min(x1, x2);
+                const width = Math.max(2, Math.abs(x2 - x1));
+                const top = Math.min(yT, yS);
+                const height = Math.max(2, Math.abs(yT - yS));
+                const rr = Math.abs(d.target - d.entry) / Math.max(1e-9, Math.abs(d.entry - d.stop));
+                return (
+                  <g key={`d${i}`} opacity="0.95">
+                    <rect x={left} y={top} width={width} height={height} fill={color} opacity="0.08" stroke={color} strokeWidth="0.8" strokeDasharray="3 3" />
+                    <line x1={left} x2={left + width} y1={yE} y2={yE} stroke={color} strokeWidth="1.4" />
+                    <line x1={left} x2={left + width} y1={yT} y2={yT} stroke="var(--up)" strokeWidth="1" />
+                    <line x1={left} x2={left + width} y1={yS} y2={yS} stroke="var(--down)" strokeWidth="1" />
+                    <text x={left + 4} y={top + 11} fill={color} fontSize="8" fontWeight="800" fontFamily="var(--mono)">{long ? 'LONG' : 'SHORT'} · R:R {rr.toFixed(1)}</text>
+                    <text x={left + 4} y={yT - 4} fill="var(--up)" fontSize="8" fontFamily="var(--mono)">TP {Number(d.target).toFixed(dp)}</text>
+                    <text x={left + 4} y={yS + 10} fill="var(--down)" fontSize="8" fontFamily="var(--mono)">SL {Number(d.stop).toFixed(dp)}</text>
+                    <text x={left + 4} y={yE - 4} fill={color} fontSize="8" fontFamily="var(--mono)">ENTRY {Number(d.entry).toFixed(dp)}</text>
+                  </g>
+                );
+              }
               const x1 = geom.xEpoch(d.from.epoch), y1 = geom.y(d.from.price);
               const x2 = geom.xEpoch(d.to.epoch), y2 = geom.y(d.to.price);
               return <line key={`d${i}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke={d.color || 'var(--accent)'} strokeWidth="1.2" />;
             })}
+            {boxDraft && (() => {
+              const long = boxDraft.side === 'long';
+              const x1 = clamp(geom.xEpoch(boxDraft.from.epoch), geom.padL, w - geom.padR);
+              const x2 = clamp(geom.xEpoch(boxDraft.to.epoch), geom.padL, w - geom.padR);
+              const y1 = clamp(geom.y(boxDraft.from.price), geom.padT, geom.padT + geom.mainH);
+              const y2 = clamp(geom.y(boxDraft.to.price), geom.padT, geom.padT + geom.mainH);
+              const color = long ? 'var(--up)' : 'var(--down)';
+              return <rect x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.max(2, Math.abs(x2 - x1))} height={Math.max(2, Math.abs(y2 - y1))} fill={color} opacity="0.13" stroke={color} strokeWidth="1" strokeDasharray="4 3" />;
+            })()}
             {trendCursor && <line x1={trendCursor.x1} y1={trendCursor.y1} x2={trendCursor.x2} y2={trendCursor.y2} stroke="var(--accent)" strokeWidth="1" strokeDasharray="4 3" />}
           </g>
 
@@ -623,6 +731,23 @@ export default function Chart({
         </svg>
       )}
 
+      <div className="chart-scrollbar" title="Drag to scroll through history">
+        <div
+          className="chart-scrollbar__track"
+          ref={scrollTrackRef}
+          onPointerDown={startScroll}
+          onPointerMove={moveScroll}
+          onPointerUp={endScroll}
+          onPointerCancel={endScroll}
+        >
+          <div
+            className={`chart-scrollbar__thumb${follow ? ' is-live' : ''}`}
+            style={{ left: `${total ? (start / total) * 100 : 0}%`, width: `${total ? Math.min(100, (visBars / total) * 100) : 100}%` }}
+          />
+        </div>
+        <span>{start + 1}–{end} / {total}</span>
+      </div>
+
       {shown && (
         <div className="chart-ohlc">
           <span className="chart-ohlc__sym">{symbol}</span>
@@ -635,18 +760,32 @@ export default function Chart({
       )}
 
       {showInsight && !insight && (
-        <div className="ai-card ai-card--neutral is-collapsed">
-          <div className="ai-card__head">
-            <span className="ai-card__tag">AI READ</span>
-            <span className="ai-card__verdict" style={{ color: 'var(--text-mute)' }}>WARMING UP</span>
-          </div>
+        <div className={`ai-card ai-card--neutral${aiOpen ? '' : ' is-collapsed'}`}>
+          <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle Groq read">
+            <span className="ai-card__tag">GROQ AI</span>
+            <span className="ai-card__verdict" style={{ color: 'var(--text-mute)' }}>
+              {aiStatus === 'off' ? 'KEY REQUIRED' : aiStatus === 'loading' ? 'ANALYZING' : aiStatus === 'error' ? 'OFFLINE' : 'WAITING'}
+            </span>
+            <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>
+          </button>
+          {aiOpen && (
+            <div className="ai-card__note">
+              {aiStatus === 'off'
+                ? 'Connect Groq to get chart analysis. No rule-based signal is shown.'
+                : aiStatus === 'error'
+                  ? (aiError || 'Groq could not be reached. It will retry on the next closed bar.')
+                  : 'Groq is reading the last bars. Analysis is throttled so the API is not hammered.'}
+              {aiStatus === 'off' && onOpenAi && <button className="ai-card__use" onClick={onOpenAi} type="button">CONNECT GROQ</button>}
+              {aiStatus !== 'off' && onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">ANALYZE NOW</button>}
+            </div>
+          )}
         </div>
       )}
 
       {showInsight && insight && (
         <div className={`ai-card ai-card--${insight.bias}${aiOpen ? '' : ' is-collapsed'}`}>
           <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle AI read">
-            <span className="ai-card__tag">AI READ</span>
+            <span className="ai-card__tag">GROQ AI</span>
             <span className="ai-card__verdict">{insight.verdict}</span>
             <span className="ai-card__conf">{insight.confidence}<i>%</i></span>
             <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>
@@ -662,29 +801,10 @@ export default function Chart({
                   </div>
                 ))}
               </div>
-              <div className="ai-card__note">{insight.note}</div>
-              {setup && (
-                <div className={`ai-setup is-${setup.state}`}>
-                  <div className="ai-setup__head">
-                    <span className={`setup-badge is-${setup.state}`}>{setup.state === 'confirmed' ? (setup.bias === 'up' ? 'LONG' : 'SHORT') : setup.state.toUpperCase()}</span>
-                    <span>{setup.structure === 'up' ? 'Uptrend' : setup.structure === 'down' ? 'Downtrend' : 'Range'} structure · {setup.quality}% setup</span>
-                  </div>
-                  <div className="ai-setup__reason">{setup.reason}</div>
-                  {(setup.bos || setup.choch) && (
-                    <div className="ai-structure">
-                      <span>STRUCTURE</span>
-                      {setup.bos && <b className="is-up">BOS {setup.bos.dir === 'up' ? '↑' : '↓'} {Number(setup.bos.level).toFixed(dp)}</b>}
-                      {setup.choch && <b className="is-choch">CHoCH {setup.choch.dir === 'up' ? '↑' : '↓'} {Number(setup.choch.level).toFixed(dp)}</b>}
-                    </div>
-                  )}
-                  {setup.state === 'confirmed' && (
-                    <div className="ai-setup__levels">
-                      <span>TGT <b>{Number(setup.target).toFixed(dp)}</b></span>
-                      <span>STP <b>{Number(setup.stop).toFixed(dp)}</b></span>
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="ai-card__note">
+                {insight.note}
+                {onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">REFRESH</button>}
+              </div>
               <div className="ai-card__play">
                 <span>PLAY</span>{insight.play.text}
                 {onApplyPlay && (

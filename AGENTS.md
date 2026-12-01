@@ -47,19 +47,22 @@ without logging in. Run `npm test` before pushing — CI
 src/
   main.jsx              boot; completes OAuth PKCE on the /callback route
   App.jsx               shell: top bar, watchlist, chart toolbar, dock, status bar
-  components/           Chart, TradePanel, QuickTrade, Watchlist, StatusBar, Modals
+  components/           Chart, TradePanel, QuickTrade, ChatPanel, GroqSettings,
+                        Watchlist, StatusBar, Modals
   lib/                  derivClient, oauth, symbols, marketStore, indicators,
                         indicatorRegistry, studies, contracts, terminal,
-                        useTerminal, usePayout, useProposal, insight, priceAction,
-                        chartView, format, volume, ticker
+                        useTerminal, usePayout, useProposal, priceAction, groq,
+                        aiContext, chartView, format, volume, ticker
 ```
 
 ## Markets and manual contract modes
 
-- `symbols.js` carries **61 markets**: 25 forex pairs, 4 commodities, 12 stock
-  indices, 2 crypto pairs and the 18 synthetic indices used by the desk. It also
-  owns `modesFor(sym)`: synthetic/forex/commodity markets list both Touch and
+- `symbols.js` carries **61 markets**: 25 forex pairs, 2 commodities, 12 stock
+  indices, 2 crypto pairs and 20 synthetic indices (5 classic volatility, 7
+  one-second volatility, 5 Jump, 1 Step, 2 Bull/Bear). It also owns
+  `modesFor(sym)`: synthetic/forex/commodity markets list both Touch and
   Multipliers, stock indices list Touch only, and crypto lists Multipliers only.
+  A persisted symbol that is no longer in the catalogue falls back to `R_75`.
 - `multiplierPresets(sym)` is the venue ladder per family (`50…500` on
   synthetics, `100…800` elsewhere) and `touchPresets(sym)` is the expiry ladder
   (`2m…1h` synthetics; `1d…30d` forex/commodities; `7d…90d` indices). The
@@ -104,7 +107,7 @@ src/
 Deriv sends raw JSON numbers (`1296.20` arrives as `1296.2`), so a price must be
 formatted at the symbol's own precision before display. `symbols.js` pins each
 symbol to its authoritative `pip_size` (`R_10`/`R_25` = 3, `R_50`/`R_75` = 4,
-`R_100`/`1HZ*V` = 2, `stpRNG*` = 1; forex majors 5, JPY crosses 3, gold 2,
+`R_100`/`1HZ10V…1HZ100V` = 2, `1HZ15V`/`1HZ30V` = 3, `stpRNG*` = 1; forex majors 5, JPY crosses 3, gold 2,
 BTC 3, ETH 5). `decimalsFor(sym)` returns that pip size and is what the quote,
 barrier, chart axis and AI levels format with.
 
@@ -181,18 +184,9 @@ exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
   DOM-free.
 - The `+ Indicator` button opens `IndicatorPicker` (every registry indicator,
   grouped by panel); each legend entry has an `×`.
-- **Live AI read** (`insight.js` + `Chart.jsx`). A floating card on the chart
-  states the measured bias (`BULLISH` / `BEARISH` / `NEUTRAL`), a conviction
-  score, four factors (trend, momentum, volatility, location), one sentence of
-  evidence and the play it implies. The nearest swing resistance and support are
-  drawn on the price plot as `RES` / `SUP` lines. The card collapses to a pill
-  and the `AI READ` chip in the layer bar hides it.
-
-`insight.js` is pure and scale-free: every distance is expressed in ATR units,
-then the seven factors vote with magnitude and weight, so price sitting at the
-top of a quiet range does not read as a strong trend. `swingLevels` finds the
-nearest pivot above and below spot. The output describes the sample on screen;
-it is not a forecast.
+- **Groq AI read** (`groq.js` + `Chart.jsx`). A floating card shows the model's
+  bias, confidence, four factors and nearest levels; see the Groq AI section
+  below. The card collapses to a pill and the `AI READ` chip hides it.
 
 ## Manual Touch / No Touch trading
 
@@ -326,9 +320,8 @@ Suites: `symbols.test.mjs` (61-market catalogue, pip sizes, modes and ladders),
 `priceAction.test.mjs` (structure, swing labels, FVG, confirmed/armed/late, no
 look-ahead), `chartView.test.mjs`, `contracts.test.mjs` (touch mapping, barrier derivation,
 percentage round-trip, proposal), `money.test.mjs` (KES/USD display, venue
-minimum), `insight.test.mjs` (bias on
-up/down/flat tapes, ATR-normalised scoring, support/resistance bracketing and pip
-rounding), `terminal.test.mjs` (manual execution state, session bookkeeping,
+minimum), `groq.test.mjs` (model choice and the no-order-tool guard),
+`terminal.test.mjs` (manual execution state, session bookkeeping,
 touch and Multiplier proposals and market-sell closing) and
 `connection.test.mjs` (reconnect loop, stream health, `close()` and second-socket
 overflow against a stub WebSocket).

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   TOUCH_SIDES, TOUCH_UNITS, touchContract, deriveBarrier, distanceInPrice, priceInPoints,
   barrierFromPercent, percentFromBarrier, buildTouchProposal, buildMultiplierProposal,
-  multiplierContract, MULTIPLIER_SIDES, TRADE_MODES,
+  multiplierContract, MULTIPLIER_SIDES, TRADE_MODES, multiplierLimitFromPrices,
 } from '../src/lib/contracts.js';
 
 test('the touch family maps to the Deriv contract types', () => {
@@ -33,6 +33,8 @@ test('points convert to a price distance and back', () => {
 test('percent and absolute barrier round-trip', () => {
   assert.equal(barrierFromPercent(1000, 'above', 1, 2), 1010);
   assert.equal(barrierFromPercent(1000, 'below', 1, 2), 990);
+  assert.equal(barrierFromPercent(1000, 'above', 1, 0), 1010);
+  assert.equal(barrierFromPercent(7362.3, 'above', 0.5, 0), 7399);
   assert.equal(barrierFromPercent(null, 'above', 1, 2), null);
   assert.equal(percentFromBarrier(1000, 1010), 1);
   assert.equal(percentFromBarrier(1000, 990), 1);
@@ -70,4 +72,28 @@ test('buildMultiplierProposal carries leverage and no expiry fields', () => {
   assert.equal(p.multiplier, '200');
   assert.equal(p.duration, undefined);
   assert.equal(p.barrier, undefined);
+});
+
+
+test('drawn position boxes become monetary multiplier limits', () => {
+  const long = multiplierLimitFromPrices({ side: 'long', entry: 100, stop: 99, target: 102, stake: 100, multiplier: 100 });
+  assert.ok(long);
+  assert.equal(long.stopLoss, 100);
+  assert.equal(long.takeProfit, 200);
+  assert.equal(long.riskReward, 2);
+  const short = multiplierLimitFromPrices({ side: 'short', entry: 100, stop: 101, target: 98, stake: 100, multiplier: 100 });
+  assert.ok(short);
+  assert.equal(short.stopLoss, 100);
+  assert.equal(short.takeProfit, 200);
+  assert.equal(multiplierLimitFromPrices({ side: 'long', entry: 100, stop: 101, target: 102, stake: 100, multiplier: 100 }), null);
+  assert.equal(multiplierLimitFromPrices({ side: 'long', entry: 100, stop: 99.99, target: 100.01, stake: 1, multiplier: 100 }), null);
+});
+
+test('buildMultiplierProposal sends limit_order amounts, not price levels', () => {
+  const p = buildMultiplierProposal({ side: 'up', stake: 130, multiplier: 100, symbol: 'R_75', currency: 'KES', stopLoss: 65, takeProfit: 130 });
+  assert.deepEqual(p.limit_order, { stop_loss: 65, take_profit: 130 });
+  assert.equal(p.amount, 130);
+  assert.equal(p.currency, 'KES');
+  const bare = buildMultiplierProposal({ side: 'up', stake: 130, multiplier: 100, symbol: 'R_75', currency: 'KES' });
+  assert.equal(bare.limit_order, undefined);
 });

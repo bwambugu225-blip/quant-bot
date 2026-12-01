@@ -48,11 +48,13 @@ test('convert round-trips between the two display currencies', () => {
   assert.equal(roundMoney(1.239, 'USD'), 1.24);
 });
 
-test('the venue minimum is 0.35 USD and 45.50 KES', () => {
+test('the venue minimum follows the product and market family', () => {
   assert.equal(venueMin('USD'), 0.35);
   assert.equal(venueMin('KES'), 45.5);
   assert.equal(venueMin('USD', 'multiplier'), 1);
   assert.equal(venueMin('KES', 'multiplier'), 130);
+  assert.equal(venueMin('USD', 'touch', 'forex'), 0.5);
+  assert.equal(venueMin('KES', 'touch', 'indices'), 65);
 });
 
 test('money can present an account figure in either display currency', () => {

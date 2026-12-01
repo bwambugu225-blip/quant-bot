@@ -665,8 +665,10 @@ export class DerivClient {
   }
 
   // Buy a contract from a proposal id/price.
-  buy(proposalId, price) {
-    this.send({ buy: proposalId, price, subscribe: 1 });
+  buy(proposalId, price, limitOrder = null) {
+    const msg = { buy: proposalId, price, subscribe: 1 };
+    if (limitOrder && Object.keys(limitOrder).length) msg.limit_order = limitOrder;
+    this.send(msg);
   }
 
   // ── Live payout (public socket) ────────────────────────────────────────

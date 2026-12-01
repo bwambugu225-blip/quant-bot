@@ -3,7 +3,7 @@ import { TOUCH_UNITS, TRADE_MODES, barrierFromPercent, percentFromBarrier } from
 import {
   CURRENCY, DEFAULT_STAKE, stakeLabel, convert, roundMoney, money, addComma, venueMin,
 } from '../lib/format.js';
-import { decimalsFor, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
+import { decimalsFor, barrierDecimals, defaultTouchPct, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
 import { useProposal } from '../lib/useProposal.js';
 import { usePayout } from '../lib/usePayout.js';
 
@@ -14,8 +14,7 @@ import { usePayout } from '../lib/usePayout.js';
 // leverage ladder and place MULTUP / MULTDOWN with no expiry. Both families are
 // quoted live from the public proposal gateway before the trader commits.
 const PCT_PRESETS = [0.1, 0.25, 0.5, 1, 2];
-const DEFAULT_PCT = 0.25;
-const STAKE_PRESETS = [0.35, 1, 5, 10];
+const STAKE_PRESETS = [0.35, 0.5, 1, 5];
 
 export default function TradePanel({
   auth, onLogin, onTrade, client, symbol, price,
@@ -24,19 +23,25 @@ export default function TradePanel({
   positions = [], reports = [], pnl = 0, wins = 0, losses = 0,
   stakeQuote: initialStake = DEFAULT_STAKE, onStakeChange, locked = false, onLock = () => {},
   mode = 'touch', onMode, onMultiplier = () => {}, onClose = () => {},
+  multiplier = 100, onMultiplierChange = () => {},
+  duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
+  positionBox = null, onClearPositionBox = () => {},
 }) {
   const pip = decimalsFor(symbol);
+  const barrierPip = barrierDecimals(symbol);
   const availableModes = modesFor(symbol);
   const activeMode = availableModes.includes(mode) ? mode : availableModes[0];
   // Previews are priced in USD: the public gateway rejects KES. The placed order
   // still uses the account currency, and the switcher only changes display.
   const quoteCurrency = auth ? (accountCurrency || 'USD') : 'USD';
   const [direction, setDirection] = React.useState('above');
-  const [pct, setPct] = React.useState(DEFAULT_PCT);
+  const [pct, setPct] = React.useState(() => defaultTouchPct(symbol));
   const durationPresets = React.useMemo(() => touchPresets(symbol), [symbol]);
-  const [duration, setDuration] = React.useState(() => touchPresets(symbol)[0][0]);
-  const [unit, setUnit] = React.useState(() => touchPresets(symbol)[0][1]);
-  const [multiplier, setMultiplier] = React.useState(100);
+  const duration = durationProp ?? touchPresets(symbol)[0][0];
+  const unit = unitProp ?? touchPresets(symbol)[0][1];
+  const setDuration = d => onDurationChange(d, unit);
+  const setUnit = u => onDurationChange(duration, u);
+  const setMultiplier = v => onMultiplierChange(v);
   const [stakeQuote, setStakeQuoteState] = React.useState(() => Number(initialStake) || DEFAULT_STAKE);
   const [busy, setBusy] = React.useState(false);
 
@@ -52,13 +57,14 @@ export default function TradePanel({
 
   React.useEffect(() => {
     const first = touchPresets(symbol)[0];
-    setDuration(first[0]);
-    setUnit(first[1]);
+    onDurationChange(first[0], first[1]);
+    setPct(defaultTouchPct(symbol));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol]);
 
   const stake = stakeQuote;
   const quoteStake = +convert(stakeQuote, quoteCurrency, 'USD').toFixed(2);
-  const minQuote = venueMin(quoteCurrency, activeMode);
+  const minQuote = venueMin(quoteCurrency, activeMode, symbolInfo(symbol).group);
   const stakeShown = roundMoney(convert(stakeQuote, quoteCurrency, displayCurrency), displayCurrency);
   const minShown = roundMoney(convert(minQuote, quoteCurrency, displayCurrency), displayCurrency);
   const applyStake = q => { const next = Math.max(minQuote, Number(q) || minQuote); setStakeQuoteState(next); onStakeChange?.(next); };
@@ -85,7 +91,7 @@ export default function TradePanel({
     if (barrier == null) onLock(false);
     if (barrier == null && Number.isFinite(price)) {
       selfSet.current = true;
-      setBarrier(barrierFromPercent(price, direction, pct, pip));
+      setBarrier(barrierFromPercent(price, direction, pct, barrierPip));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, barrier == null, price != null]);
@@ -111,7 +117,7 @@ export default function TradePanel({
     onLock(false);
     setPct(nextPct);
     setDirection(nextDir);
-    if (Number.isFinite(price)) setBarrier(barrierFromPercent(price, nextDir, nextPct, pip));
+    if (Number.isFinite(price)) setBarrier(barrierFromPercent(price, nextDir, nextPct, barrierPip));
   };
 
   const livePct = price != null && barrier != null ? percentFromBarrier(price, barrier) : null;
@@ -205,6 +211,25 @@ export default function TradePanel({
         ))}
       </div>
 
+      {positionBox && (() => {
+        const long = positionBox.side === 'long';
+        const rr = Math.abs(positionBox.target - positionBox.entry) / Math.max(1e-9, Math.abs(positionBox.entry - positionBox.stop));
+        return (
+          <div className={`box-summary is-${positionBox.side}`}>
+            <div className="box-summary__head">
+              <b>{long ? 'LONG' : 'SHORT'} BOX</b>
+              <span>R:R {rr.toFixed(1)}</span>
+              <button type="button" onClick={onClearPositionBox} title="Remove position box">×</button>
+            </div>
+            <div className="box-summary__levels">
+              <span>TP <b>{Number(positionBox.target).toFixed(pip)}</b></span>
+              <span>ENTRY <b>{Number(positionBox.entry).toFixed(pip)}</b></span>
+              <span>SL <b>{Number(positionBox.stop).toFixed(pip)}</b></span>
+            </div>
+          </div>
+        );
+      })()}
+
       {activeMode === 'touch' && (<>
       <section className="panel-block">
         <div className="block-head">
@@ -249,7 +274,7 @@ export default function TradePanel({
             <button
               key={label}
               className={`chip${duration === d && unit === u ? ' is-on' : ''}`}
-              onClick={() => { setDuration(d); setUnit(u); }}
+              onClick={() => onDurationChange(d, u)}
               type="button"
             >{label}</button>
           ))}

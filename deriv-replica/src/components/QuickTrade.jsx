@@ -2,7 +2,7 @@ import React from 'react';
 import { usePayout } from '../lib/usePayout.js';
 import { useProposal } from '../lib/useProposal.js';
 import { CURRENCY, DEFAULT_STAKE, money, venueMin, convert } from '../lib/format.js';
-import { decimalsFor, modesFor, multiplierPresets, touchPresets } from '../lib/symbols.js';
+import { decimalsFor, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
 
 // One-click execution sitting over the full-screen chart. It uses the same
 // barrier, stake and mode as the desk; the only difference is that the trader
@@ -11,17 +11,21 @@ export default function QuickTrade({
   auth, onLogin, onTrade, onMultiplier = () => {}, client, symbol, price,
   accountCurrency = CURRENCY, displayCurrency = CURRENCY,
   barrier, stakeQuote = DEFAULT_STAKE, mode = 'touch', onMode, onExit,
+  multiplier = 100, onMultiplierChange = () => {},
+  duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
 }) {
   const pip = decimalsFor(symbol);
   const availableModes = modesFor(symbol);
   const activeMode = availableModes.includes(mode) ? mode : availableModes[0];
   const quoteCurrency = auth ? (accountCurrency || 'USD') : 'USD';
-  const stake = Math.max(Number(stakeQuote) || DEFAULT_STAKE, venueMin(quoteCurrency, activeMode));
+  const stake = Math.max(Number(stakeQuote) || DEFAULT_STAKE, venueMin(quoteCurrency, activeMode, symbolInfo(symbol).group));
   const quoteStake = +convert(stake, quoteCurrency, 'USD').toFixed(2);
   const expiries = React.useMemo(() => touchPresets(symbol), [symbol]);
-  const [duration, setDuration] = React.useState(() => touchPresets(symbol)[0][0]);
-  const [unit, setUnit] = React.useState(() => touchPresets(symbol)[0][1]);
-  const [multiplier, setMultiplier] = React.useState(100);
+  const duration = durationProp ?? touchPresets(symbol)[0][0];
+  const unit = unitProp ?? touchPresets(symbol)[0][1];
+  const setDuration = d => onDurationChange(d, unit);
+  const setUnit = u => onDurationChange(duration, u);
+  const setMultiplier = v => onMultiplierChange(v);
   const multPresets = React.useMemo(() => multiplierPresets(symbol), [symbol]);
 
   React.useEffect(() => {
@@ -30,8 +34,7 @@ export default function QuickTrade({
   React.useEffect(() => {
     if (!availableModes.includes(mode)) onMode?.(availableModes[0]);
     const first = touchPresets(symbol)[0];
-    setDuration(first[0]);
-    setUnit(first[1]);
+    onDurationChange(first[0], first[1]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, mode]);
 
@@ -99,7 +102,7 @@ export default function QuickTrade({
         <>
           <div className="quick-trade__row">
             {expiries.map(([d, u, label]) => (
-              <button key={label} type="button" className={`chip${duration === d && unit === u ? ' is-on' : ''}`} onClick={() => { setDuration(d); setUnit(u); }}>{label}</button>
+              <button key={label} type="button" className={`chip${duration === d && unit === u ? ' is-on' : ''}`} onClick={() => onDurationChange(d, u)}>{label}</button>
             ))}
           </div>
           <div className="quick-trade__run">

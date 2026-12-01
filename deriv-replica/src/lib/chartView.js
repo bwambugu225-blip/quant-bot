@@ -4,7 +4,7 @@
 
 export const MIN_BARS = 20;
 export const MAX_BARS = 1200;
-export const DEFAULT_BARS = 160;
+export const DEFAULT_BARS = 110;
 
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 

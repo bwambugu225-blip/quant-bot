@@ -43,10 +43,12 @@ export function roundMoney(v, currency = CURRENCY) {
   return +(Number(v) || 0).toFixed(currency === 'KES' ? 2 : 2);
 }
 
-// Touch starts at 0.35 USD; Multipliers at 1 USD. KES accounts use the
-// shilling equivalent at the desk's conversion rate.
-export function venueMin(currency = 'USD', mode = 'touch') {
-  const usd = mode === 'multiplier' ? MULTIPLIER_MIN_STAKE : DEFAULT_STAKE;
+// Touch starts at 0.35 USD on synthetics and 0.50 USD elsewhere; Multipliers
+// start at 1 USD. KES accounts use the shilling equivalent at the desk rate.
+export function venueMin(currency = 'USD', mode = 'touch', group = 'synthetics') {
+  const nonSynthetic = group !== 'synthetics' && group !== 'volatility' && group !== 'volatility1s'
+    && group !== 'jump' && group !== 'step' && group !== 'bullbear';
+  const usd = mode === 'multiplier' ? MULTIPLIER_MIN_STAKE : nonSynthetic ? 0.5 : DEFAULT_STAKE;
   return currency === 'KES' ? roundMoney(convert(usd, 'USD', 'KES')) : usd;
 }
 

@@ -4,7 +4,7 @@
 // Multipliers (no expiry, leveraged long/short). This module is pure — the UI
 // derives barriers and choices, and the terminal turns the result into a
 // `proposal` message.
-import { CURRENCY } from './format.js';
+import { CURRENCY, roundMoney } from './format.js';
 
 export const TOUCH_SIDES = [
   {
@@ -51,7 +51,8 @@ export function deriveBarrier(spot, direction, distance, pip = 2) {
   if (!Number.isFinite(v)) return null;
   const d = Math.abs(Number(distance) || 0);
   const barrier = direction === 'below' ? v - d : v + d;
-  const p = Math.max(0, Math.min(8, Number(pip) || 2));
+  const rawPip = Number(pip);
+  const p = Number.isFinite(rawPip) ? Math.max(0, Math.min(8, rawPip)) : 2;
   return +barrier.toFixed(p);
 }
 
@@ -90,14 +91,45 @@ export function percentFromBarrier(spot, barrier) {
 // Multipliers are no-expiry contracts: there is no barrier and no duration, only
 // stake, direction and the chosen leverage multiplier. Deriv returns commission
 // and a stop-out level in the proposal; the terminal never guesses them.
-export function buildMultiplierProposal({ side, stake, multiplier, symbol, currency = CURRENCY }) {
-  return {
+export function buildMultiplierProposal({ side, stake, multiplier, symbol, currency = CURRENCY, stopLoss, takeProfit }) {
+  const out = {
     contract_type: multiplierContract(side),
     underlying_symbol: symbol,
     amount: +(+stake).toFixed(2),
     basis: 'stake',
     currency,
     multiplier: String(Math.max(1, Math.round(+multiplier || 100))),
+  };
+  const limit = {};
+  if (Number.isFinite(+stopLoss) && +stopLoss > 0) limit.stop_loss = +(+stopLoss).toFixed(2);
+  if (Number.isFinite(+takeProfit) && +takeProfit > 0) limit.take_profit = +(+takeProfit).toFixed(2);
+  if (Object.keys(limit).length) out.limit_order = limit;
+  return out;
+}
+
+// Convert a drawn price box into the monetary stop-loss / take-profit amounts
+// Deriv expects on a multiplier limit order. Multipliers move the contract value
+// by stake × multiplier × price return, so a stop 0.5% away on a 130 KES stake at
+// x100 is roughly 65 KES of risk.
+export function multiplierLimitFromPrices({ side, entry, stop, target, stake, multiplier }) {
+  const e = +entry;
+  const s = +stop;
+  const t = +target;
+  const st = +stake;
+  const m = +multiplier;
+  if (![e, s, t, st, m].every(Number.isFinite) || e <= 0 || st <= 0 || m <= 0) return null;
+  const long = side === 'up' || side === 'long';
+  if (long ? !(s < e && e < t) : !(t < e && e < s)) return null;
+  const riskPct = Math.abs(e - s) / e;
+  const rewardPct = Math.abs(t - e) / e;
+  const stopLoss = roundMoney(st * m * riskPct, 'USD');
+  const takeProfit = roundMoney(st * m * rewardPct, 'USD');
+  if (stopLoss < 0.1 || takeProfit < 0.1) return null;
+  return {
+    stopLoss, takeProfit,
+    riskPct: +(riskPct * 100).toFixed(3),
+    rewardPct: +(rewardPct * 100).toFixed(3),
+    riskReward: +(rewardPct / riskPct).toFixed(2),
   };
 }
 

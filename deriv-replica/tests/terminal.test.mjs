@@ -122,3 +122,12 @@ test('multiplier buy creates a closeable position and closePosition sends a mark
   assert.ok(sell);
   assert.equal(sell.price, 0);
 });
+
+test('multiplier limits ride on the buy, not the proposal request', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  terminal.setSymbol('R_75');
+  assert.equal(terminal.placeMultiplier({ side: 'up', stake: 1, multiplier: 100, stopLoss: 0.5, takeProfit: 1.5 }), true);
+  assert.equal(client.lastProposal().limit_order, undefined);
+  assert.deepEqual(client.bought.at(-1).limitOrder, { stop_loss: 0.5, take_profit: 1.5 });
+});

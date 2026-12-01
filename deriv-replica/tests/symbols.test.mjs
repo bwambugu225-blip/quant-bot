@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SYMBOLS, SYMBOL_GROUPS, pipSize, modesFor, multiplierPresets, touchPresets, symbolInfo,
+  barrierDecimals, defaultTouchPct, minStakeUsd,
 } from '../src/lib/symbols.js';
 
 test('the catalogue covers every supported asset class', () => {
   const count = id => SYMBOLS.filter(s => s.group === id).length;
   assert.equal(SYMBOLS.length, 61);
   assert.equal(count('forex'), 25);
-  assert.equal(count('commodities'), 4);
+  assert.equal(count('commodities'), 2);
   assert.equal(count('indices'), 12);
   assert.equal(count('crypto'), 2);
   assert.deepEqual(SYMBOL_GROUPS.slice(0, 4).map(g => g.id), ['forex', 'commodities', 'indices', 'crypto']);
@@ -39,4 +40,21 @@ test('multiplier ladders and touch expiries match the asset class', () => {
   assert.deepEqual(touchPresets('frxEURUSD')[0], [1, 'd', '1d']);
   assert.deepEqual(touchPresets('frxXAUUSD')[0], [1, 'd', '1d']);
   assert.deepEqual(touchPresets('OTC_SPC')[0], [7, 'd', '7d']);
+});
+
+
+test('the added 1s volatility markets offer both manual modes', () => {
+  assert.deepEqual(modesFor('1HZ15V'), ['touch', 'multiplier']);
+  assert.deepEqual(modesFor('1HZ30V'), ['touch', 'multiplier']);
+});
+
+test('venue minimum and barrier precision follow the market family', () => {
+  assert.equal(minStakeUsd('R_75'), 0.35);
+  assert.equal(minStakeUsd('frxEURUSD'), 0.5);
+  assert.equal(minStakeUsd('frxEURUSD', 'multiplier'), 1);
+  assert.equal(barrierDecimals('OTC_SPC'), 0);
+  assert.equal(barrierDecimals('frxEURUSD'), 5);
+  assert.equal(defaultTouchPct('R_75'), 0.25);
+  assert.equal(defaultTouchPct('frxEURUSD'), 0.5);
+  assert.equal(defaultTouchPct('1HZ15V'), 0.25);
 });

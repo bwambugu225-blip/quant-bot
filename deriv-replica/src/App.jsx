@@ -3,22 +3,29 @@ import Chart, { OVERLAY_DEFS } from './components/Chart.jsx';
 import Watchlist from './components/Watchlist.jsx';
 import TradePanel from './components/TradePanel.jsx';
 import QuickTrade from './components/QuickTrade.jsx';
+import ChatPanel from './components/ChatPanel.jsx';
+import GroqSettings from './components/GroqSettings.jsx';
 import StatusBar from './components/StatusBar.jsx';
 import { Modal, LoginModal, IndicatorPicker, Logs } from './components/Modals.jsx';
 import { useTerminal } from './lib/useTerminal.js';
-import { SYMBOLS, symbolInfo, pipSize } from './lib/symbols.js';
-import { barrierFromPercent } from './lib/contracts.js';
+import {
+  SYMBOLS, symbolInfo, pipSize, barrierDecimals, defaultTouchPct, modesFor,
+  multiplierPresets, touchPresets,
+} from './lib/symbols.js';
+import { barrierFromPercent, multiplierLimitFromPrices } from './lib/contracts.js';
 import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
-import { studyKey } from './lib/studies.js';
-import { buildInsight } from './lib/insight.js';
+import { studyKey, defaultStudy } from './lib/studies.js';
 import { analyzePriceAction } from './lib/priceAction.js';
-import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money } from './lib/format.js';
+import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money, venueMin } from './lib/format.js';
+import { getGroqKey, setGroqKey, analyzeMarket } from './lib/groq.js';
 
 const CHART_MODES = [['candles', 'Candles'], ['heiken', 'Heikin'], ['line', 'Line'], ['area', 'Area']];
 const DRAW_TOOLS = [
   ['cursor', '↖', 'Cursor / pan'],
   ['hline', '─', 'Horizontal line'],
   ['trend', '╱', 'Trend line'],
+  ['longbox', '▭', 'Long position box (TP above, SL below)'],
+  ['shortbox', '▯', 'Short position box (TP below, SL above)'],
 ];
 const DRAW_KEY = 'deriv_chart_drawings';
 const WATCH_KEY = 'synth_watch_open';
@@ -59,10 +66,20 @@ export default function App() {
   const [chartFull, setChartFull] = React.useState(false);
   const [stakeQuote, setStakeQuote] = React.useState(DEFAULT_STAKE);
   const [tradeMode, setTradeMode] = React.useState('touch');
+  const [multiplier, setMultiplier] = React.useState(100);
+  const [touchDuration, setTouchDuration] = React.useState(2);
+  const [touchUnit, setTouchUnit] = React.useState('m');
+  const [autoBox, setAutoBox] = React.useState(true);
+  const [groqKey, setGroqKeyState] = React.useState(() => getGroqKey());
+  const [aiSettings, setAiSettings] = React.useState(false);
+  const [chatOpen, setChatOpen] = React.useState(false);
+  const [ai, setAi] = React.useState({ status: groqKey ? 'idle' : 'off', insight: null, error: null, at: null });
 
   const symbol = state?.selectedSymbol || 'R_75';
   const info = symbolInfo(symbol);
   const tf = state?.selectedTf || '5s';
+  const assistantMarketRef = React.useRef(symbol);
+  React.useEffect(() => { assistantMarketRef.current = symbol; }, [symbol]);
 
   const drawings = drawingsBySym[symbol] || [];
   React.useEffect(() => {
@@ -77,6 +94,11 @@ export default function App() {
 
   // A barrier belongs to the market it was placed against.
   React.useEffect(() => { setBarrier(null); setBarrierLocked(false); setPickBarrier(false); }, [symbol]);
+  React.useEffect(() => {
+    const first = touchPresets(symbol)[0];
+    setTouchDuration(first[0]);
+    setTouchUnit(first[1]);
+  }, [symbol]);
 
   React.useEffect(() => {
     if (!chartFull) return undefined;
@@ -110,8 +132,63 @@ export default function App() {
   const chg = open && price ? ((price - open) / open) * 100 : null;
 
   const dp = pipSize(symbol);
-  const insight = React.useMemo(() => buildInsight(candles, price, { pip: dp }), [candles, price, dp]);
+  const barrierPip = barrierDecimals(symbol);
+  const insight = ai.insight;
   const setup = React.useMemo(() => analyzePriceAction(candles.slice(0, -1), { pip: dp }), [candles, dp]);
+  const lastEpoch = candles.length ? candles[candles.length - 1].epoch : null;
+  const aiSigRef = React.useRef('');
+  const aiReqRef = React.useRef(0);
+
+  React.useEffect(() => {
+    aiSigRef.current = '';
+    aiReqRef.current += 1;
+    setAi(prev => ({ ...prev, status: groqKey ? 'idle' : 'off', insight: null, error: null, at: null }));
+  }, [symbol, tf, barSource, tickSize, groqKey]);
+
+  React.useEffect(() => {
+    if (!groqKey) { setAi({ status: 'off', insight: null, error: null, at: null }); return undefined; }
+    if (lastEpoch == null || candles.length < 30) return undefined;
+    const sig = `${symbol}|${tf}|${barSource}|${tickSize}|${lastEpoch}`;
+    if (aiSigRef.current === sig) return undefined;
+    const timer = setTimeout(async () => {
+      aiSigRef.current = sig;
+      const reqId = ++aiReqRef.current;
+      setAi(prev => ({ ...prev, status: 'loading', error: null }));
+      try {
+        const res = await analyzeMarket({
+          key: groqKey, symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
+          candles, price, setup,
+        });
+        if (reqId !== aiReqRef.current) return;
+        if (res.skipped) setAi(prev => ({ ...prev, status: prev.insight ? 'ok' : prev.status === 'error' ? 'error' : 'idle' }));
+        else setAi({ status: 'ok', insight: res.insight, error: null, at: res.insight.at });
+      } catch (e) {
+        if (reqId !== aiReqRef.current) return;
+        setAi(prev => ({ ...prev, status: 'error', error: e.message || 'Groq request failed.' }));
+      }
+    }, 1600);
+    return () => clearTimeout(timer);
+    // setup is intentionally read at request time; only a new closed bar schedules a call.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groqKey, symbol, tf, barSource, tickSize, lastEpoch]);
+
+  const refreshAi = async () => {
+    if (!groqKey) { setAiSettings(true); return; }
+    const reqId = ++aiReqRef.current;
+    setAi(prev => ({ ...prev, status: 'loading', error: null }));
+    try {
+      const res = await analyzeMarket({
+        key: groqKey, symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
+        candles, price, setup, force: true,
+      });
+      if (reqId !== aiReqRef.current) return;
+      if (res.skipped) setAi(prev => ({ ...prev, status: prev.insight ? 'ok' : prev.status === 'error' ? 'error' : 'idle' }));
+      else setAi({ status: 'ok', insight: res.insight, error: null, at: res.insight.at });
+    } catch (e) {
+      if (reqId !== aiReqRef.current) return;
+      setAi(prev => ({ ...prev, status: 'error', error: e.message || 'Groq request failed.' }));
+    }
+  };
 
   const addDrawing = d => setDrawingsBySym(p => ({
     ...p,
@@ -123,8 +200,8 @@ export default function App() {
   const applyPlay = () => {
     if (!insight || price == null) return;
     const dir = insight.bias === 'bearish' ? 'below' : 'above';
-    const pct = insight.bias === 'neutral' ? 1 : 0.25;
-    lockBarrier(barrierFromPercent(price, dir, pct, dp));
+    const pct = insight.bias === 'neutral' ? 1 : defaultTouchPct(symbol);
+    lockBarrier(barrierFromPercent(price, dir, pct, barrierPip));
     setPickBarrier(false);
   };
 
@@ -134,6 +211,148 @@ export default function App() {
   };
   const removeStudy = study => setStudies(prevList => prevList.filter(s => studyKey(s) !== studyKey(study)));
   const toggleOverlay = key => setOverlays(prevList => (prevList.includes(key) ? prevList.filter(k => k !== key) : [...prevList, key]));
+  const positionBoxes = drawings.filter(d => d.kind === 'position');
+  const latestBox = positionBoxes[positionBoxes.length - 1] || null;
+
+  const handlePositionBox = box => {
+    if (!box || !Number.isFinite(box.entry) || !Number.isFinite(box.stop) || !Number.isFinite(box.target)) return;
+    const valid = box.side === 'long'
+      ? box.stop < box.entry && box.entry < box.target
+      : box.target < box.entry && box.entry < box.stop;
+    if (!valid) {
+      terminal.toast('Draw the box around the current price: TP above, SL below for long', 'w');
+      return;
+    }
+    addDrawing(box);
+    if (!modesFor(symbol).includes('multiplier')) {
+      terminal.toast('Multipliers are not offered on this market — box saved only', 'w');
+      return;
+    }
+    if (!state?.loggedIn) {
+      terminal.toast('Position box saved — log in to execute it', 'w');
+      return;
+    }
+    if (!autoBox) {
+      terminal.toast('Position box saved — auto-execute is off', 'i');
+      return;
+    }
+    const quoteCur = state.currency || 'USD';
+    const stake = Math.max(stakeQuote, venueMin(quoteCur, 'multiplier', info.group));
+    const limit = multiplierLimitFromPrices({ ...box, stake, multiplier });
+    if (!limit) {
+      terminal.toast('Box too tight for a valid Deriv stop/target', 'w');
+      return;
+    }
+    setTradeMode('multiplier');
+    terminal.placeMultiplier({
+      side: box.side === 'long' ? 'up' : 'down',
+      stake, multiplier,
+      stopLoss: limit.stopLoss, takeProfit: limit.takeProfit,
+    });
+    terminal.toast(`${box.side === 'long' ? 'Long' : 'Short'} box sent · TP ${limit.takeProfit} / SL ${limit.stopLoss}`, 'i');
+  };
+
+  const runAssistantAction = async (name, args = {}) => {
+    const quoteCur = state?.currency || 'USD';
+    const activeSym = assistantMarketRef.current || symbol;
+    const activeInfo = symbolInfo(activeSym);
+    const fail = message => ({ ok: false, message });
+    const done = message => ({ ok: true, message });
+    try {
+      switch (name) {
+        case 'set_market': {
+          const q = String(args.symbol || '').toLowerCase().trim();
+          if (!q) return fail('No market given.');
+          const hit = SYMBOLS.find(s => s.sym.toLowerCase() === q || s.name.toLowerCase() === q)
+            || SYMBOLS.find(s => s.sym.toLowerCase().includes(q) || s.name.toLowerCase().includes(q));
+          if (!hit) return fail(`Unknown market ${args.symbol}`);
+          assistantMarketRef.current = hit.sym;
+          terminal.setSymbol(hit.sym);
+          const first = touchPresets(hit.sym)[0];
+          setTouchDuration(first[0]); setTouchUnit(first[1]);
+          return done(`Market set to ${hit.name} (${hit.sym}).`);
+        }
+        case 'set_timeframe': {
+          const tfHit = TIMEFRAMES.find(t => t.id === args.timeframe || t.label === args.timeframe);
+          if (!tfHit) return fail(`Unknown timeframe ${args.timeframe}`);
+          terminal.setTimeframe(tfHit.id);
+          return done(`Timeframe set to ${tfHit.label}.`);
+        }
+        case 'set_bar_source': {
+          if (!['time', 'tickbar', 'tick'].includes(args.source)) return fail('Unknown bar source.');
+          setBarSource(args.source);
+          if (args.tick_size && TICK_BAR_SIZES.includes(+args.tick_size)) setTickSize(+args.tick_size);
+          return done(`Bar source set to ${args.source}.`);
+        }
+        case 'set_trade_mode': {
+          if (!modesFor(activeSym).includes(args.mode)) return fail(`${args.mode} is not offered on ${activeInfo.name}.`);
+          setTradeMode(args.mode);
+          return done(`Trade mode set to ${args.mode}.`);
+        }
+        case 'set_stake': {
+          const min = venueMin(quoteCur, tradeMode, activeInfo.group);
+          const amount = Math.max(min, Number(args.amount) || min);
+          setStakeQuote(amount);
+          return done(`Stake set to ${amount} ${quoteCur}.`);
+        }
+        case 'set_multiplier': {
+          const list = multiplierPresets(activeSym);
+          const value = Number(args.value);
+          if (!Number.isFinite(value)) return fail('Invalid multiplier.');
+          const nearest = list.reduce((a, b) => Math.abs(b - value) < Math.abs(a - value) ? b : a, list[0]);
+          setMultiplier(nearest);
+          return done(`Multiplier set to x${nearest}.`);
+        }
+        case 'set_barrier': {
+          const v = Number(args.price);
+          if (!Number.isFinite(v)) return fail('Invalid barrier.');
+          lockBarrier(v);
+          setPickBarrier(false);
+          return done(`Barrier set to ${v}.`);
+        }
+        case 'set_barrier_percent': {
+          if (!Number.isFinite(price)) return fail('No live price yet.');
+          const dir = args.direction === 'below' ? 'below' : 'above';
+          const pct = Math.max(0.01, Number(args.percent) || 1);
+          lockBarrier(barrierFromPercent(price, dir, pct, barrierDecimals(activeSym)));
+          setPickBarrier(false);
+          return done(`Barrier set ${pct}% ${dir} of spot.`);
+        }
+        case 'toggle_overlay': {
+          if (!OVERLAY_DEFS.some(o => o.key === args.overlay)) return fail('Unknown overlay.');
+          toggleOverlay(args.overlay);
+          return done(`Toggled ${args.overlay}.`);
+        }
+        case 'add_study': {
+          const study = defaultStudy(String(args.name || ''));
+          if (!study) return fail(`Unknown study ${args.name}`);
+          addStudy(study);
+          return done(`Added ${study.name} to the chart.`);
+        }
+        case 'set_drawing_tool': {
+          if (!DRAW_TOOLS.some(t => t[0] === args.tool)) return fail('Unknown drawing tool.');
+          setTool(args.tool);
+          return done(`Drawing tool set to ${args.tool}.`);
+        }
+        case 'clear_drawings':
+          clearDrawings();
+          return done('Drawings cleared.');
+        case 'toggle_watchlist':
+          setWatchOpen(v => !v);
+          return done('Watchlist toggled.');
+        case 'toggle_fullscreen':
+          setChartFull(v => !v);
+          return done('Full-screen chart toggled.');
+        case 'analyze_chart':
+          await refreshAi();
+          return done('Groq chart analysis requested.');
+        default:
+          return fail(`Unknown action ${name}.`);
+      }
+    } catch (e) {
+      return fail(e.message || 'Action failed.');
+    }
+  };
 
   const marketLive = !!health?.connected && (health?.age == null || health.age < 5000);
   const feedState = marketLive ? 'LIVE' : health?.connected ? 'FEED' : 'LINKING';
@@ -167,6 +386,9 @@ export default function App() {
             <button key={c} className={`curs__btn${displayCurrency === c ? ' is-on' : ''}`} onClick={() => setDisplayCurrency(c)} type="button">{c}</button>
           ))}
         </div>
+        <button className={`topbtn topbtn--ai${groqKey ? ' is-on' : ''}`} onClick={() => setAiSettings(true)} type="button" title="Groq AI settings">
+          GROQ<span className={`topbtn__dot${groqKey ? ' is-on' : ''}`} />
+        </button>
         <button className="topbtn topbtn--quiet" onClick={() => setLogOpen(true)} type="button">Log</button>
         {state?.loggedIn ? (
           <div className="acct">
@@ -255,6 +477,7 @@ export default function App() {
                   <button key={id} className={`tf${tool === id ? ' is-active' : ''}`} onClick={() => setTool(id)} title={title} type="button">{glyph}</button>
                 ))}
               </div>
+              <button className={`chip${autoBox ? ' is-on' : ''}`} onClick={() => setAutoBox(v => !v)} type="button" title="Execute a drawn long/short box immediately with Multipliers">AUTO</button>
 
               <span className="overlaybar__sep" />
 
@@ -276,6 +499,7 @@ export default function App() {
             <Chart
               candles={candles}
               symbol={symbol}
+              price={price}
               mode={barSource === 'tick' ? 'line' : chartMode}
               overlays={overlays}
               studies={studies}
@@ -295,6 +519,12 @@ export default function App() {
               onBarrierChange={lockBarrier}
               fullscreen={chartFull}
               onToggleFullscreen={() => setChartFull(v => !v)}
+              onAddPositionBox={handlePositionBox}
+              onToolChange={setTool}
+              aiStatus={ai.status}
+              aiError={ai.error}
+              onOpenAi={() => setAiSettings(true)}
+              onRefreshAi={refreshAi}
             />
             {chartFull && (
               <QuickTrade
@@ -311,6 +541,11 @@ export default function App() {
                 mode={tradeMode}
                 onMode={setTradeMode}
                 onMultiplier={order => terminal.placeMultiplier(order)}
+                multiplier={multiplier}
+                onMultiplierChange={setMultiplier}
+                duration={touchDuration}
+                unit={touchUnit}
+                onDurationChange={(d, u) => { setTouchDuration(d); setTouchUnit(u); }}
                 onExit={() => setChartFull(false)}
               />
             )}
@@ -349,6 +584,13 @@ export default function App() {
                 onMode={setTradeMode}
                 onMultiplier={order => terminal.placeMultiplier(order)}
                 onClose={id => terminal.closePosition(id)}
+                multiplier={multiplier}
+                onMultiplierChange={setMultiplier}
+                duration={touchDuration}
+                unit={touchUnit}
+                onDurationChange={(d, u) => { setTouchDuration(d); setTouchUnit(u); }}
+                positionBox={latestBox}
+                onClearPositionBox={() => setDrawingsBySym(p => ({ ...p, [symbol]: (p[symbol] || []).filter(d => d.kind !== 'position') }))}
                 positions={state?.positions ?? []}
                 reports={state?.reports ?? []}
                 pnl={state?.pnl ?? 0}
@@ -364,6 +606,30 @@ export default function App() {
 
       {indOpen && <IndicatorPicker existing={studies} onAdd={addStudy} onClose={() => setIndOpen(false)} />}
       {loginOpen && <LoginModal onToken={login} onOAuth={loginWithOAuth} onClose={() => setLoginOpen(false)} />}
+      {aiSettings && (
+        <GroqSettings
+          onClose={() => setAiSettings(false)}
+          onSave={key => {
+            setGroqKey(key);
+            setGroqKeyState(key);
+            aiSigRef.current = '';
+            setAi(prev => ({ ...prev, status: key ? 'idle' : 'off', insight: key ? prev.insight : null, error: null }));
+          }}
+        />
+      )}
+      <ChatPanel
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        onOpenSettings={() => setAiSettings(true)}
+        onAction={runAssistantAction}
+        context={{
+          symbol, name: info.name, timeframe: tf, price,
+          tradeMode, stake: stakeQuote, multiplier, loggedIn: !!state?.loggedIn,
+          modes: modesFor(symbol), positions: (state?.positions ?? []).map(p => ({ id: p.id, symbol: p.symbol, kind: p.kind, side: p.side })),
+          ai: insight ? { verdict: insight.verdict, confidence: insight.confidence, bias: insight.bias } : null,
+        }}
+      />
+      {!chatOpen && <button className="chat-fab" onClick={() => setChatOpen(true)} type="button" title="Open Groq trading assistant">AI</button>}
       {logOpen && (
         <Modal title="Connection & trade log" onClose={() => setLogOpen(false)} width={720}>
           <div style={{ maxHeight: '62vh', overflow: 'auto' }}><Logs logs={logs} /></div>

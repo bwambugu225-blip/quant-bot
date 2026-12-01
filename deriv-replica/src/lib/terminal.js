@@ -125,7 +125,8 @@ export class Terminal {
   restoreDesk() {
     const saved = readDesk();
     if (!saved) return false;
-    if (saved.symbol) this.selectedSymbol = saved.symbol;
+    if (saved.symbol && SYMBOLS.some(s => s.sym === saved.symbol)) this.selectedSymbol = saved.symbol;
+    else this._saveDesk();
     if (saved.timeframe) { this.selectedTf = saved.timeframe; this.store.setTimeframe(saved.timeframe); }
     this.emit('state', this.snapshot());
     return true;
@@ -257,7 +258,7 @@ export class Terminal {
   // ── manual Multipliers ─────────────────────────────────────────────────
   // No expiry and no barrier: the trader chooses leverage and side, and the
   // position stays open until the stop-out or a manual close.
-  placeMultiplier({ side, stake, multiplier }) {
+  placeMultiplier({ side, stake, multiplier, stopLoss, takeProfit }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -266,10 +267,13 @@ export class Terminal {
     const amount = Number(stake);
     if (!Number.isFinite(amount) || amount <= 0) { this.log('[TRADE] Invalid stake', 'e'); return false; }
     const sym = this.selectedSymbol;
-    const raw = buildMultiplierProposal({ side, stake: amount, multiplier, symbol: sym, currency: this.accountCurrency() });
+    const raw = buildMultiplierProposal({ side, stake: amount, multiplier, symbol: sym, currency: this.accountCurrency(), stopLoss, takeProfit });
     this.lastOrder = {
       kind: 'multiplier', contract: raw.contract_type, side, symbol: sym,
       stake: raw.amount, multiplier: +raw.multiplier,
+      stopLoss: raw.limit_order?.stop_loss ?? null,
+      takeProfit: raw.limit_order?.take_profit ?? null,
+      limitOrder: raw.limit_order || null,
     };
     this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} x${raw.multiplier}`, 't');
     this.activeContracts.set('sending', { time: Date.now() });
@@ -301,7 +305,8 @@ export class Terminal {
   }
 
   _sendProposal(fields) {
-    const ok = this.client?.send({ proposal: 1, ...fields });
+    const { limit_order, ...proposalFields } = fields;
+    const ok = this.client?.send({ proposal: 1, ...proposalFields });
     if (!ok) {
       this.activeContracts.delete('sending');
       this.log('[TRADE] WS not open', 'e');
@@ -328,7 +333,7 @@ export class Terminal {
     this.activeContracts.delete('sending');
     if (this.activeContracts.has('pending')) { this.log('[PROP] Buy already in flight — skip duplicate', 'w'); return; }
     this.activeContracts.set('pending', { id: p.id, price: p.ask_price, time: Date.now() });
-    if (!this.client?.buy(p.id, p.ask_price)) this.log('[PROP] WS not open for buy', 'e');
+    if (!this.client?.buy(p.id, p.ask_price, this.lastOrder?.limitOrder)) this.log('[PROP] WS not open for buy', 'e');
   }
 
   _onBuy(msg) {
