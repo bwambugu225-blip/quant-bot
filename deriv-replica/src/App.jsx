@@ -14,6 +14,7 @@ import {
 import { barrierFromPercent, multiplierLimitFromPrices } from './lib/contracts.js';
 import { pendingSpec, pendingTriggerPrice, validatePendingOrder } from './lib/pendingOrders.js';
 import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
+import { DEFAULT_RIGHT_PAD, RIGHT_PAD_PRESETS, normalizeRightPad } from './lib/chartView.js';
 import { studyKey, defaultStudy } from './lib/studies.js';
 import { analyzePriceAction } from './lib/priceAction.js';
 import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money, venueMin } from './lib/format.js';
@@ -33,6 +34,7 @@ const DRAW_KEY = 'deriv_chart_drawings';
 const WATCH_KEY = 'synth_watch_open';
 const CURRENCY_KEY = 'synth_display_currency';
 const AI_AUTO_KEY = 'synth_ai_auto';
+const RIGHT_PAD_KEY = 'deriv_chart_right_pad';
 
 function loadDrawings() {
   try { const raw = localStorage.getItem(DRAW_KEY); return raw ? JSON.parse(raw) : {}; } catch (e) { return {}; }
@@ -45,6 +47,12 @@ function loadCurrency() {
     const c = localStorage.getItem(CURRENCY_KEY);
     return DISPLAY_CURRENCIES.includes(c) ? c : CURRENCY;
   } catch (e) { return CURRENCY; }
+}
+function loadRightPad() {
+  try {
+    const raw = localStorage.getItem(RIGHT_PAD_KEY);
+    return raw == null ? DEFAULT_RIGHT_PAD : normalizeRightPad(raw);
+  } catch (e) { return DEFAULT_RIGHT_PAD; }
 }
 function loadAiAuto() {
   try {
@@ -65,6 +73,7 @@ export default function App() {
   const [drawingsBySym, setDrawingsBySym] = React.useState(loadDrawings);
   const [watchOpen, setWatchOpen] = React.useState(loadWatch);
   const [displayCurrency, setDisplayCurrency] = React.useState(loadCurrency);
+  const [rightPad, setRightPad] = React.useState(loadRightPad);
   const [pendingConfirm, setPendingConfirm] = React.useState(null);
   const [showInsight, setShowInsight] = React.useState(true);
   const [barrier, setBarrier] = React.useState(null);
@@ -115,6 +124,9 @@ export default function App() {
   React.useEffect(() => {
     try { localStorage.setItem(AI_AUTO_KEY, JSON.stringify({ ...aiAuto, enabled: false })); } catch (e) { /* storage may be blocked */ }
   }, [aiAuto]);
+  React.useEffect(() => {
+    try { localStorage.setItem(RIGHT_PAD_KEY, String(rightPad)); } catch (e) { /* storage may be blocked */ }
+  }, [rightPad]);
   React.useEffect(() => {
     const onNet = () => {
       const online = navigator.onLine !== false;
@@ -666,6 +678,21 @@ export default function App() {
 
               <span className="overlaybar__sep" />
 
+              <span className="overlaybar__label">Space</span>
+              <div className="tfbar">
+                {RIGHT_PAD_PRESETS.map(v => (
+                  <button
+                    key={v}
+                    className={`tf${Math.abs(rightPad - v) < 0.005 ? ' is-active' : ''}`}
+                    onClick={() => setRightPad(v)}
+                    type="button"
+                    title={`Free space after the newest candle: ${Math.round(v * 100)}% of the plot`}
+                  >{v === 0 ? 'Off' : `${Math.round(v * 100)}%`}</button>
+                ))}
+              </div>
+
+              <span className="overlaybar__sep" />
+
               <span className="overlaybar__label">Draw</span>
               <div className="tfbar drawbar">
                 {DRAW_TOOLS.map(([id, glyph, title]) => (
@@ -695,6 +722,7 @@ export default function App() {
               candles={candles}
               symbol={symbol}
               price={price}
+              rightPad={rightPad}
               mode={barSource === 'tick' ? 'line' : chartMode}
               overlays={overlays}
               studies={studies}

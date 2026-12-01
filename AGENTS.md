@@ -167,8 +167,11 @@ exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
 - Self-contained SVG: candles / Heikin-Ashi / line / area, **move-volume**
   histogram, price-scale overlays (EMA/SMA/BB/SuperTrend/VWAP/PSAR/Ichimoku/…)
   and each sub study in its own pane. A price floor of 120px bounds how many sub
-  panes fit. The newest candle stops one 24–44px gutter short of the price axis,
-  so the live candle and its wick stay clear of the axis tags.
+  panes fit. The newest candle stops short of the price axis by an adjustable
+  right margin (`Space`: Off / 5 / 10 / 25 / 33 / 50% of the plot), persisted in
+  `deriv_chart_right_pad`; the 5% default keeps the live candle and its wick
+  clear of the axis tags while `33%` opens a third of the plot as free space.
+  `chartView.drawWidth` owns the maths.
 - **Live market structure marks**: confirmed swing pivots are labelled
   `HH / HL / LH / LL`, the AI levels draw `S`/`R` support and resistance lines,
   and `BOS` / `CHoCH` levels are drawn as labelled dashed lines. The AI card also
@@ -377,7 +380,8 @@ Suites: `symbols.test.mjs` (61-market catalogue, pip sizes, modes and ladders),
   `marketStore.test.mjs`, `indicators.test.mjs`, `quant.test.mjs`,
 `volume.test.mjs`, `studies.test.mjs` (registry → study → series resolution),
 `priceAction.test.mjs` (structure, swing labels, FVG, confirmed/armed/late, no
-look-ahead), `chartView.test.mjs`, `contracts.test.mjs` (touch mapping, barrier derivation,
+look-ahead), `chartView.test.mjs` (windowing plus right-margin clamping),
+`contracts.test.mjs` (touch mapping, barrier derivation,
 percentage round-trip, proposal), `pendingOrders.test.mjs` (stop/limit geometry
 and trigger crossing), `money.test.mjs` (KES/USD display, venue
 minimum), `aiFallback.test.mjs` (Gemini → local fallback),

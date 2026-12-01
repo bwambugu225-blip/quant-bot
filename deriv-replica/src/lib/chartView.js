@@ -8,6 +8,22 @@ export const DEFAULT_BARS = 110;
 
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+// Right margin: the fraction of the plot width left blank after the newest
+// candle. The default mirrors the old fixed gutter; the presets let the trader
+// open up room to read the level tags without the last candle sitting on them.
+export const DEFAULT_RIGHT_PAD = 0.05;
+export const RIGHT_PAD_PRESETS = [0, 0.05, 0.1, 0.25, 0.33, 0.5];
+
+export function normalizeRightPad(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? clamp(n, 0, 0.6) : DEFAULT_RIGHT_PAD;
+}
+
+// Width actually used by candles and series, after the blank right margin.
+export function drawWidth(plotW, rightPad = DEFAULT_RIGHT_PAD) {
+  return Math.max(10, plotW * (1 - normalizeRightPad(rightPad)));
+}
+
 // Bars the user is allowed to see, bounded by what the buffer actually holds.
 export function maxBars(total) {
   return clamp(total || DEFAULT_BARS, MIN_BARS, MAX_BARS);

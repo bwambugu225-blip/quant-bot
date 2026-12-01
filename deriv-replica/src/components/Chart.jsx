@@ -2,7 +2,7 @@ import React from 'react';
 import {
   emaSeries, smaSeries, bollingerSeries, superTrendSeries, vwapSeries, psarSeries, heikenAshi,
 } from '../lib/indicators.js';
-import { DEFAULT_BARS, clamp, visibleWindow, zoomWindow, panWindow } from '../lib/chartView.js';
+import { DEFAULT_BARS, DEFAULT_RIGHT_PAD, clamp, drawWidth, visibleWindow, zoomWindow, panWindow } from '../lib/chartView.js';
 import { operandSeries, INDICATORS } from '../lib/indicatorRegistry.js';
 import { STUDY_COLORS } from '../lib/studies.js';
 import { decimalsFor, barrierDecimals } from '../lib/symbols.js';
@@ -63,6 +63,7 @@ export default function Chart({
   insight = null, setup = null, showInsight = true, onApplyPlay, onBarrierChange = null,
   fullscreen = false, onToggleFullscreen = null, onAddPositionBox = null, onToolChange = null,
   aiStatus = 'off', aiError = null, aiAutoArmed = false, onRefreshAi = null,
+  rightPad = DEFAULT_RIGHT_PAD,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
@@ -144,10 +145,9 @@ export default function Chart({
     const mainH = Math.max(120, totalPlot - (paneCount ? paneCount * (paneH + gap) : 0));
     const plotW = Math.max(10, w - padL - padR);
     if (view.length < 2) return null;
-    // Keep the newest candle clear of the price axis. The axis stays at
-    // w - padR; candles and series stop one gutter short of it.
-    const edgeGap = Math.min(44, Math.max(24, plotW * 0.055));
-    const drawW = Math.max(10, plotW - edgeGap);
+    // The axis stays at w - padR; the right margin leaves free space after the
+    // newest candle so its wick and the axis tags never collide.
+    const drawW = drawWidth(plotW, rightPad);
 
     const x = i => padL + (i / (view.length - 1)) * drawW;
     const y = v => padT + (1 - (v - lo) / ((hi - lo) || 1)) * mainH;
@@ -201,7 +201,7 @@ export default function Chart({
     });
 
     return { padL, padR, padT, padB, plotW, drawW, mainH, lo, hi, x, y, pathOf, slicedPath, xEpoch, volY, volH, panes };
-  }, [view, drawCandles, w, h, overlays, mainStudySeries, subStudySeries, start, end, subStudySeries.length, barrier, insight, showInsight]);
+  }, [view, drawCandles, w, h, overlays, mainStudySeries, subStudySeries, start, end, subStudySeries.length, barrier, insight, showInsight, rightPad]);
   geomRef.current = geom;
 
   const cl = React.useMemo(() => view.map(k => k.close), [view]);
@@ -861,7 +861,7 @@ export default function Chart({
         {onClearDrawings && drawings.length > 0 && <button type="button" title="Clear drawings" aria-label="Clear drawings" onClick={onClearDrawings}>⌫</button>}
       </div>
 
-      <div className="chart-note">{view.length} bars · {follow ? 'live' : 'history'} · {pickBarrier ? 'click to set barrier' : drawingMode ? 'click to draw' : 'move volume Σ|Δ|'}</div>
+      <div className="chart-note">{view.length} bars · {follow ? 'live' : 'history'} · space {Math.round(rightPad * 100)}% · {pickBarrier ? 'click to set barrier' : drawingMode ? 'click to draw' : 'move volume Σ|Δ|'}</div>
       <div className="chart-hint">drag · wheel · dbl-click reset</div>
     </div>
   );

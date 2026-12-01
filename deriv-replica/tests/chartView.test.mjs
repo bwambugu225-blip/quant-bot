@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MIN_BARS, MAX_BARS, DEFAULT_BARS, maxBars, visibleWindow, zoomWindow, panWindow } from '../src/lib/chartView.js';
+import {
+  MIN_BARS, MAX_BARS, DEFAULT_BARS, DEFAULT_RIGHT_PAD, RIGHT_PAD_PRESETS,
+  maxBars, visibleWindow, zoomWindow, panWindow, normalizeRightPad, drawWidth,
+} from '../src/lib/chartView.js';
 
 test('maxBars clamps the zoom-out limit to what the buffer holds', () => {
   assert.equal(maxBars(5000), MAX_BARS);
@@ -89,4 +92,33 @@ test('a full pan-then-zoom cycle stays inside the tape', () => {
     assert.ok(w.start >= 0 && w.end <= s.total, 'window stays in range while zooming');
     assert.ok(w.bars >= MIN_BARS && w.bars <= MAX_BARS, 'bar count stays within bounds');
   }
+});
+
+test('right pad is clamped and defaults to the gentle gutter', () => {
+  assert.equal(normalizeRightPad(DEFAULT_RIGHT_PAD), DEFAULT_RIGHT_PAD);
+  assert.equal(normalizeRightPad('0.33'), 0.33);
+  assert.equal(normalizeRightPad(-1), 0);
+  assert.equal(normalizeRightPad(5), 0.6);
+  assert.equal(normalizeRightPad(undefined), DEFAULT_RIGHT_PAD);
+  assert.equal(normalizeRightPad('nonsense'), DEFAULT_RIGHT_PAD);
+});
+
+test('a third of the plot is left free at the 33% preset', () => {
+  const plotW = 900;
+  assert.equal(drawWidth(plotW, 0), plotW);
+  assert.ok(Math.abs(drawWidth(plotW, 0.33) - 603) < 1e-9);
+  assert.ok(Math.abs(drawWidth(plotW, DEFAULT_RIGHT_PAD) - 855) < 1e-9);
+  assert.ok(Math.abs(drawWidth(plotW, 0.5) - plotW / 2) < 1e-9);
+});
+
+test('the shortest plot still yields a usable draw width', () => {
+  assert.equal(drawWidth(10, 0.5), 10);
+  assert.equal(drawWidth(20, 0.5), 10);
+});
+
+test('right pad presets include off, a third and half', () => {
+  assert.ok(RIGHT_PAD_PRESETS.includes(0));
+  assert.ok(RIGHT_PAD_PRESETS.includes(0.33));
+  assert.ok(RIGHT_PAD_PRESETS.includes(0.5));
+  for (const p of RIGHT_PAD_PRESETS) assert.equal(normalizeRightPad(p), p);
 });
