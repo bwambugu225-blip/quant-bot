@@ -1,10 +1,11 @@
 # Keep dependencies current so the app stays patched without manual bumps.
 version: 2
 updates:
-  # Application dependencies (React, Vite). The app no longer uses any Deriv UI
-  # packages, so React majors are free to move.
+  # Application dependencies (React, Vite). The app is an npm workspace rooted
+  # at the repo root, so the root lockfile is what CI installs from and
+  # Dependabot must update it from there.
   - package-ecosystem: npm
-    directory: /deriv-replica
+    directory: /
     schedule:
       interval: weekly
       day: monday

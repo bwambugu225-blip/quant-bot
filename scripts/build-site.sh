@@ -6,9 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/public_out"
 
-cd "$ROOT/deriv-replica"
+# The repo is an npm workspace, so the lockfile and install live at the root.
+cd "$ROOT"
 npm ci --no-audit --no-fund
-npm run build
+npm run build --workspace=deriv-replica
 
 cd "$ROOT"
 rm -rf "$OUT"
