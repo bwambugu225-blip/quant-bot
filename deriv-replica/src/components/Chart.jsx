@@ -62,7 +62,7 @@ export default function Chart({
   tool = 'cursor', barrier = null, pickBarrier = false, onPickPrice,
   insight = null, setup = null, showInsight = true, onApplyPlay, onBarrierChange = null,
   fullscreen = false, onToggleFullscreen = null, onAddPositionBox = null, onToolChange = null,
-  aiStatus = 'off', aiError = null, onOpenAi = null, onRefreshAi = null,
+  aiStatus = 'off', aiError = null, aiAutoArmed = false, onOpenAi = null, onRefreshAi = null,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
@@ -144,8 +144,12 @@ export default function Chart({
     const mainH = Math.max(120, totalPlot - (paneCount ? paneCount * (paneH + gap) : 0));
     const plotW = Math.max(10, w - padL - padR);
     if (view.length < 2) return null;
+    // Keep the newest candle clear of the price axis. The axis stays at
+    // w - padR; candles and series stop one gutter short of it.
+    const edgeGap = Math.min(44, Math.max(24, plotW * 0.055));
+    const drawW = Math.max(10, plotW - edgeGap);
 
-    const x = i => padL + (i / (view.length - 1)) * plotW;
+    const x = i => padL + (i / (view.length - 1)) * drawW;
     const y = v => padT + (1 - (v - lo) / ((hi - lo) || 1)) * mainH;
     const pathOf = (series) => {
       let d = '';
@@ -165,7 +169,7 @@ export default function Chart({
     // the visible window; exact for clock bars, a close approximation for tick bars.
     const eFirst = view[0]?.epoch ?? 0;
     const eLast = view[view.length - 1]?.epoch ?? 1;
-    const xEpoch = e => (eLast === eFirst ? padL : padL + clamp((e - eFirst) / (eLast - eFirst), 0, 1) * plotW);
+    const xEpoch = e => (eLast === eFirst ? padL : padL + clamp((e - eFirst) / (eLast - eFirst), 0, 1) * drawW);
 
     const maxVol = Math.max(1, ...view.map(k => k.volume ?? k.ticks ?? 0));
     const volH = Math.max(18, mainH * 0.14);
@@ -196,7 +200,7 @@ export default function Chart({
       return { kind: 'study', study: s.study, top, height: paneH, lo: plo, hi: phi, py, paths, bands, label: INDICATORS[s.study.name].label };
     });
 
-    return { padL, padR, padT, padB, plotW, mainH, lo, hi, x, y, pathOf, slicedPath, xEpoch, volY, volH, panes };
+    return { padL, padR, padT, padB, plotW, drawW, mainH, lo, hi, x, y, pathOf, slicedPath, xEpoch, volY, volH, panes };
   }, [view, drawCandles, w, h, overlays, mainStudySeries, subStudySeries, start, end, subStudySeries.length, barrier, insight, showInsight]);
   geomRef.current = geom;
 
@@ -214,7 +218,7 @@ export default function Chart({
   const last = view[view.length - 1];
   const shown = hover != null && view[hover] ? view[hover] : last;
   const priceY = geom && last ? geom.y(last.close) : null;
-  const barWidth = geom ? geom.plotW / Math.max(1, view.length - 1) : 10;
+  const barWidth = geom ? geom.drawW / Math.max(1, view.length - 1) : 10;
   const upColor = last && last.close >= last.open ? 'var(--up)' : 'var(--down)';
 
   const applyWindow = (nb, ne) => { setBars(nb); setEndIdx(ne); setFollow(ne >= total); };
@@ -222,7 +226,7 @@ export default function Chart({
   const idxAt = clientX => {
     if (!geom || !wrapRef.current) return null;
     const rect = wrapRef.current.getBoundingClientRect();
-    const frac = (clientX - rect.left - geom.padL) / geom.plotW;
+    const frac = (clientX - rect.left - geom.padL) / geom.drawW;
     const i = Math.round(frac * (view.length - 1));
     return i >= 0 && i < view.length ? i : null;
   };
@@ -235,7 +239,7 @@ export default function Chart({
   const epochAt = clientX => {
     if (!geom || !wrapRef.current) return null;
     const rect = wrapRef.current.getBoundingClientRect();
-    const frac = clamp((clientX - rect.left - geom.padL) / geom.plotW, 0, 1);
+    const frac = clamp((clientX - rect.left - geom.padL) / geom.drawW, 0, 1);
     const eFirst = view[0]?.epoch ?? 0;
     const eLast = view[view.length - 1]?.epoch ?? 1;
     return Math.round(eFirst + frac * (eLast - eFirst));
@@ -365,7 +369,7 @@ export default function Chart({
     if (!g || view.length < 2) return;
     e.preventDefault();
     const rect = wrapRef.current.getBoundingClientRect();
-    const anchor = clamp((e.clientX - rect.left - g.padL) / g.plotW, 0, 1);
+    const anchor = clamp((e.clientX - rect.left - g.padL) / g.drawW, 0, 1);
     const factor = e.deltaY > 0 ? 1.18 : 1 / 1.18;
     const next = zoomWindow({ total, bars: visBars, end, follow, anchor, factor });
     if (next.bars === visBars && next.end === end) return;
@@ -486,7 +490,7 @@ export default function Chart({
           <g clipPath="url(#plotclip)">
             {view.map((k, i) => {
               const v = k.volume ?? k.ticks ?? 0;
-              const bw = Math.max(1, (geom.plotW / view.length) * 0.6);
+              const bw = Math.max(1, (geom.drawW / view.length) * 0.6);
               return <rect key={`vol${i}`} x={geom.x(i) - bw / 2} y={geom.volY(v)} width={bw} height={geom.padT + geom.mainH - geom.volY(v)} fill={k.close >= k.open ? 'var(--up)' : 'var(--down)'} opacity="0.28" />;
             })}
 
@@ -498,7 +502,7 @@ export default function Chart({
             ) : drawCandles.map((k, i) => {
               const bull = k.close >= k.open;
               const color = bull ? 'var(--up)' : 'var(--down)';
-              const bw = Math.max(1.5, (geom.plotW / view.length) * 0.62);
+              const bw = Math.max(1.5, (geom.drawW / view.length) * 0.62);
               const cx = geom.x(i);
               const yo = geom.y(k.open), yc = geom.y(k.close);
               return (
@@ -763,6 +767,7 @@ export default function Chart({
         <div className={`ai-card ai-card--neutral${aiOpen ? '' : ' is-collapsed'}`}>
           <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle Groq read">
             <span className="ai-card__tag">GROQ AI</span>
+            {aiAutoArmed && <span className="ai-card__auto">AUTO</span>}
             <span className="ai-card__verdict" style={{ color: 'var(--text-mute)' }}>
               {aiStatus === 'off' ? 'KEY REQUIRED' : aiStatus === 'loading' ? 'ANALYZING' : aiStatus === 'error' ? 'OFFLINE' : 'WAITING'}
             </span>
@@ -786,6 +791,7 @@ export default function Chart({
         <div className={`ai-card ai-card--${insight.bias}${aiOpen ? '' : ' is-collapsed'}`}>
           <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle AI read">
             <span className="ai-card__tag">GROQ AI</span>
+            {aiAutoArmed && <span className="ai-card__auto">AUTO</span>}
             <span className="ai-card__verdict">{insight.verdict}</span>
             <span className="ai-card__conf">{insight.confidence}<i>%</i></span>
             <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>

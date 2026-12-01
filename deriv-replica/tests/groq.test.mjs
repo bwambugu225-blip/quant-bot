@@ -10,6 +10,7 @@ test('the assistant can set up the desk but never places orders', () => {
   const names = ASSISTANT_TOOLS.map(t => t.function.name);
   assert.ok(names.includes('set_market'));
   assert.ok(names.includes('set_barrier'));
+  assert.ok(names.includes('set_ai_auto'));
   for (const forbidden of ['place_touch', 'place_multiplier', 'close_position']) {
     assert.equal(names.includes(forbidden), false);
   }

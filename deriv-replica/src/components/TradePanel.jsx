@@ -6,6 +6,7 @@ import {
 import { decimalsFor, barrierDecimals, defaultTouchPct, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
 import { useProposal } from '../lib/useProposal.js';
 import { usePayout } from '../lib/usePayout.js';
+import AiAutoPanel from './AiAutoPanel.jsx';
 
 // Manual trade desk: Touch / No Touch and Multipliers.
 //
@@ -26,6 +27,9 @@ export default function TradePanel({
   multiplier = 100, onMultiplierChange = () => {},
   duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
   positionBox = null, onClearPositionBox = () => {},
+  aiAuto = null, aiPlan = null, aiTrades = 0,
+  onAiAutoToggle = () => {}, onAiConfidence = () => {}, onAiDistance = () => {}, onAiReset = () => {},
+  hasGroqKey = false, onOpenAi = () => {},
 }) {
   const pip = decimalsFor(symbol);
   const barrierPip = barrierDecimals(symbol);
@@ -210,6 +214,21 @@ export default function TradePanel({
           >{m.label}</button>
         ))}
       </div>
+
+      <AiAutoPanel
+        enabled={!!aiAuto?.enabled}
+        plan={aiPlan}
+        confidence={aiAuto?.minConfidence ?? 72}
+        distance={aiAuto?.distancePct ?? null}
+        trades={aiTrades}
+        maxTrades={aiAuto?.maxTrades ?? 3}
+        hasKey={hasGroqKey}
+        onToggle={onAiAutoToggle}
+        onConfidence={onAiConfidence}
+        onDistance={onAiDistance}
+        onReset={onAiReset}
+        onOpenAi={onOpenAi}
+      />
 
       {positionBox && (() => {
         const long = positionBox.side === 'long';

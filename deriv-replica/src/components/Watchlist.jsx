@@ -4,7 +4,7 @@ import { SYMBOLS, SYMBOL_GROUPS, pipSize, symbolInfo } from '../lib/symbols.js';
 // Left watchlist: every supported Deriv market, grouped by asset class, with a
 // live price and the change since the start of the imported window. Clicking a
 // row selects that market for the chart and the trade desk.
-export default function Watchlist({ store, tick, selected, onSelect, onCollapse }) {
+export default function Watchlist({ store, tick, selected, aiWatch = [], onSelect, onCollapse }) {
   const [q, setQ] = React.useState('');
   const rows = React.useMemo(() => {
     return SYMBOLS.map(s => {
@@ -32,6 +32,24 @@ export default function Watchlist({ store, tick, selected, onSelect, onCollapse 
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search markets" aria-label="Search markets" />
         {q && <button onClick={() => setQ('')} type="button" aria-label="Clear search">×</button>}
       </div>
+      {!needle && aiWatch.length > 0 && (
+        <div className="watch__ai">
+          <div className="watch__ai-head"><span>AI WATCH</span><span>setup scan</span></div>
+          {aiWatch.map(r => (
+            <button
+              key={r.sym}
+              className={`watch__ai-row${selected === r.sym ? ' is-active' : ''}`}
+              onClick={() => onSelect(r.sym)}
+              type="button"
+              title={`${r.name} · ${r.state} · ${r.reason}`}
+            >
+              <span className="watch__ai-name">{r.name.replace(/ Index$/, '')}</span>
+              <span className={`watch__ai-side ${r.bias === 'up' ? 'is-up' : 'is-down'}`}>{r.bias === 'up' ? 'LONG' : 'SHORT'}</span>
+              <span className="watch__ai-score">{r.quality}%</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="watch__scroll">
         {SYMBOL_GROUPS.map(g => {
           const items = SYMBOLS.filter(s => s.group === g.id && (!needle || s.name.toLowerCase().includes(needle) || s.sym.toLowerCase().includes(needle)));

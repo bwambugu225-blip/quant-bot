@@ -3,6 +3,7 @@ import { usePayout } from '../lib/usePayout.js';
 import { useProposal } from '../lib/useProposal.js';
 import { CURRENCY, DEFAULT_STAKE, money, venueMin, convert } from '../lib/format.js';
 import { decimalsFor, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
+import AiAutoPanel from './AiAutoPanel.jsx';
 
 // One-click execution sitting over the full-screen chart. It uses the same
 // barrier, stake and mode as the desk; the only difference is that the trader
@@ -13,6 +14,9 @@ export default function QuickTrade({
   barrier, stakeQuote = DEFAULT_STAKE, mode = 'touch', onMode, onExit,
   multiplier = 100, onMultiplierChange = () => {},
   duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
+  aiAuto = null, aiPlan = null, aiTrades = 0,
+  onAiAutoToggle = () => {}, onAiConfidence = () => {}, onAiDistance = () => {}, onAiReset = () => {},
+  hasGroqKey = false, onOpenAi = () => {},
 }) {
   const pip = decimalsFor(symbol);
   const availableModes = modesFor(symbol);
@@ -97,6 +101,21 @@ export default function QuickTrade({
         )}
         <span>{activeMode === 'multiplier' ? 'no expiry' : `${duration}${unit}`}</span>
       </div>
+
+      <AiAutoPanel
+        enabled={!!aiAuto?.enabled}
+        plan={aiPlan}
+        confidence={aiAuto?.minConfidence ?? 72}
+        distance={aiAuto?.distancePct ?? null}
+        trades={aiTrades}
+        maxTrades={aiAuto?.maxTrades ?? 3}
+        hasKey={hasGroqKey}
+        onToggle={onAiAutoToggle}
+        onConfidence={onAiConfidence}
+        onDistance={onAiDistance}
+        onReset={onAiReset}
+        onOpenAi={onOpenAi}
+      />
 
       {activeMode === 'touch' ? (
         <>

@@ -6,12 +6,14 @@ ticks per market, builds candles on a 19-timeframe ladder and fixed tick-count
 bars, draws a Groq AI read, its nearest levels and live market-structure marks,
 and places **manual Touch / No Touch and Multipliers** contracts. A full-screen
 chart mode adds one-click execution for both families without leaving the chart.
+An opt-in **AI auto** gate can turn a fresh high-confidence Groq Touch / No Touch
+read into an order, and an **AI WATCH** scan ranks setups across the catalogue.
 Money is shown in **KES**; the default Touch stake is **KES 0.35** (Multipliers
 start at the 1 USD equivalent).
 
-It is a charting and manual-execution tool. Every reading is computed from the
-tape it imported; nothing is pre-baked and no reading is a promise about the
-next tick.
+It is a charting and execution tool: manual by default, with an opt-in AI auto
+gate for Touch / No Touch. Every reading is computed from the tape it imported;
+nothing is pre-baked and no reading is a promise about the next tick.
 
 ## What it does
 
@@ -31,6 +33,12 @@ next tick.
   swing **resistance / support** are drawn on the price plot. The card collapses
   to a pill, the `AI READ` chip hides it, and **Use** sets the trade barrier to
   the play.
+- **AI auto + AI watch.** Arm the gate in the trade desk to let a fresh Groq read
+  place a Touch / No Touch order only after the confidence, freshness, cooldown,
+  open-contract and session-trade checks pass. It is off on reload and limited to
+  one contract at a time (default 72% confidence, 3 trades, 90s cooldown). The
+  watchlist's **AI WATCH** block is a deterministic 12s price-action scan of every
+  subscribed market; click a row to load it for the Groq read.
 - **Market structure on the chart.** Confirmed pivots are labelled
   `HH / HL / LH / LL`; support and resistance are drawn as labelled lines and
   break-of-structure (`BOS`) / change-of-character (`CHoCH`) levels are marked
@@ -85,6 +93,7 @@ src/
     Watchlist.jsx       searchable market watch
     TradePanel.jsx      Touch / Multipliers ticket + open / recent positions
     QuickTrade.jsx      one-click strip for the full-screen chart
+    AiAutoPanel.jsx     confidence gate for the Groq auto trader
     ChatPanel.jsx       Groq assistant with desk tools
     GroqSettings.jsx    local API-key settings
     StatusBar.jsx       feed health, tick rate/age, import, session P&L
@@ -99,6 +108,8 @@ src/
     studies.js          study definitions and series resolution
     groq.js             Groq analysis + assistant, key storage, throttling
     aiContext.js        compact candle/setup context and strict JSON validation
+    aiTrader.js         pure confidence/risk gate for AI auto Touch orders
+    marketWatch.js      deterministic setup scoring for the AI WATCH list
     contracts.js        Touch/Multipliers vocabulary, barriers + proposal building
     terminal.js         execution state: proposal → buy → settlement, session
     useProposal.js      full proposal quote (commission / stop-out)
@@ -142,9 +153,9 @@ deterministic tick tapes and a fake client; only the socket boundary is faked.
 Suites cover the 61-market catalogue and its modes/ladders, the store and tick
 bars, the indicator library and the quantitative family, studies, the chart
 window maths, Touch and Multiplier contracts, KES money and Multiplier minimums,
-the Groq assistant's no-order-tool guard, terminal execution state (including
-MULTUP/MULTDOWN and market-sell closing) and the connection layer (including
-second-socket overflow).
+the Groq assistant's no-order-tool guard, the AI-auto confidence/risk gate and
+setup ranking, terminal execution state (including MULTUP/MULTDOWN and market-sell
+closing) and the connection layer (including second-socket overflow).
 
 ## Deployment
 

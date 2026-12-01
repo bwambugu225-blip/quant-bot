@@ -18,6 +18,8 @@ import { studyKey, defaultStudy } from './lib/studies.js';
 import { analyzePriceAction } from './lib/priceAction.js';
 import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money, venueMin } from './lib/format.js';
 import { getGroqKey, setGroqKey, analyzeMarket } from './lib/groq.js';
+import { AI_AUTO_DEFAULTS, aiTouchPlan, normalizeAiAuto } from './lib/aiTrader.js';
+import { rankSetups } from './lib/marketWatch.js';
 
 const CHART_MODES = [['candles', 'Candles'], ['heiken', 'Heikin'], ['line', 'Line'], ['area', 'Area']];
 const DRAW_TOOLS = [
@@ -30,6 +32,7 @@ const DRAW_TOOLS = [
 const DRAW_KEY = 'deriv_chart_drawings';
 const WATCH_KEY = 'synth_watch_open';
 const CURRENCY_KEY = 'synth_display_currency';
+const AI_AUTO_KEY = 'synth_ai_auto';
 
 function loadDrawings() {
   try { const raw = localStorage.getItem(DRAW_KEY); return raw ? JSON.parse(raw) : {}; } catch (e) { return {}; }
@@ -42,6 +45,12 @@ function loadCurrency() {
     const c = localStorage.getItem(CURRENCY_KEY);
     return DISPLAY_CURRENCIES.includes(c) ? c : CURRENCY;
   } catch (e) { return CURRENCY; }
+}
+function loadAiAuto() {
+  try {
+    const raw = localStorage.getItem(AI_AUTO_KEY);
+    return normalizeAiAuto(raw ? JSON.parse(raw) : AI_AUTO_DEFAULTS);
+  } catch (e) { return normalizeAiAuto(AI_AUTO_DEFAULTS); }
 }
 
 export default function App() {
@@ -70,6 +79,11 @@ export default function App() {
   const [touchDuration, setTouchDuration] = React.useState(2);
   const [touchUnit, setTouchUnit] = React.useState('m');
   const [autoBox, setAutoBox] = React.useState(true);
+  const [aiAuto, setAiAuto] = React.useState(loadAiAuto);
+  const [aiTrades, setAiTrades] = React.useState(0);
+  const [aiLastTradeAt, setAiLastTradeAt] = React.useState(0);
+  const [aiWatch, setAiWatch] = React.useState([]);
+  const aiLastInsightRef = React.useRef(null);
   const [groqKey, setGroqKeyState] = React.useState(() => getGroqKey());
   const [aiSettings, setAiSettings] = React.useState(false);
   const [chatOpen, setChatOpen] = React.useState(false);
@@ -91,6 +105,12 @@ export default function App() {
   React.useEffect(() => {
     try { localStorage.setItem(CURRENCY_KEY, displayCurrency); } catch (e) { /* storage may be blocked */ }
   }, [displayCurrency]);
+  React.useEffect(() => {
+    try { localStorage.setItem(AI_AUTO_KEY, JSON.stringify({ ...aiAuto, enabled: false })); } catch (e) { /* storage may be blocked */ }
+  }, [aiAuto]);
+  React.useEffect(() => {
+    if (!groqKey && aiAuto.enabled) setAiAuto(prev => ({ ...prev, enabled: false }));
+  }, [groqKey, aiAuto.enabled]);
 
   // A barrier belongs to the market it was placed against.
   React.useEffect(() => { setBarrier(null); setBarrierLocked(false); setPickBarrier(false); }, [symbol]);
@@ -136,6 +156,16 @@ export default function App() {
   const insight = ai.insight;
   const setup = React.useMemo(() => analyzePriceAction(candles.slice(0, -1), { pip: dp }), [candles, dp]);
   const lastEpoch = candles.length ? candles[candles.length - 1].epoch : null;
+  const aiPlan = React.useMemo(() => aiTouchPlan({
+    insight: ai.insight, price, config: aiAuto, modes: tradeMode === 'touch' ? modesFor(symbol) : [],
+    loggedIn: !!state?.loggedIn && !!state?.auth,
+    feedLive: !!health?.connected && (health?.age == null || health.age < 5000),
+    openCount: state?.openCount ?? 0, inFlight: state?.inFlight ?? 0,
+    trades: aiTrades, lastTradeAt: aiLastTradeAt, processedInsightAt: aiLastInsightRef.current || 0, now: Date.now(),
+    barrierPip, defaultPct: defaultTouchPct(symbol),
+    stake: stakeQuote, minStake: venueMin(state?.currency || 'USD', 'touch', info.group),
+    duration: touchDuration, unit: touchUnit,
+  }), [ai.insight, price, aiAuto, symbol, tradeMode, state?.loggedIn, state?.auth, state?.openCount, state?.inFlight, state?.currency, aiTrades, aiLastTradeAt, barrierPip, stakeQuote, info.group, touchDuration, touchUnit, health?.connected, health?.age]);
   const aiSigRef = React.useRef('');
   const aiReqRef = React.useRef(0);
 
@@ -190,6 +220,44 @@ export default function App() {
     }
   };
 
+  React.useEffect(() => {
+    if (!aiPlan.ok || aiPlan.insightAt == null) return;
+    if (aiLastInsightRef.current === aiPlan.insightAt) return;
+    const placed = terminal.placeTouch({
+      side: aiPlan.side, barrier: aiPlan.barrier, stake: aiPlan.stake,
+      duration: aiPlan.duration, unit: aiPlan.unit,
+    });
+    if (!placed) return;
+    aiLastInsightRef.current = aiPlan.insightAt;
+    setBarrier(aiPlan.barrier);
+    setBarrierLocked(true);
+    setAiTrades(n => n + 1);
+    setAiLastTradeAt(Date.now());
+    terminal.log(`[AI] ${aiPlan.side} ${symbol} @ ${aiPlan.barrier} · ${aiPlan.confidence}%`, 's');
+    terminal.toast(`AI AUTO · ${aiPlan.side === 'touch' ? 'Touch' : 'No Touch'} ${aiPlan.direction} · ${aiPlan.confidence}%`, 'info');
+  }, [aiPlan.ok, aiPlan.insightAt, aiPlan.side, aiPlan.barrier, aiPlan.stake, aiPlan.duration, aiPlan.unit, aiPlan.direction, aiPlan.confidence, symbol, terminal]);
+
+  React.useEffect(() => {
+    if (!watchOpen) { setAiWatch([]); return undefined; }
+    let alive = true;
+    const scan = () => {
+      const rows = [];
+      for (const s of SYMBOLS) {
+        try {
+          const cs = terminal.store.candles(s.sym, tf);
+          if (cs.length < 46) continue;
+          const setup = analyzePriceAction(cs.slice(0, -1), { pip: pipSize(s.sym) });
+          if (!['confirmed', 'armed'].includes(setup.state) || !setup.bias) continue;
+          rows.push({ ...setup, sym: s.sym, name: s.name });
+        } catch { /* one market must not stop the scan */ }
+      }
+      if (alive) setAiWatch(rankSetups(rows, 5));
+    };
+    scan();
+    const id = setInterval(scan, 12000);
+    return () => { alive = false; clearInterval(id); };
+  }, [terminal, tf, watchOpen]);
+
   const addDrawing = d => setDrawingsBySym(p => ({
     ...p,
     [symbol]: [...(p[symbol] || []), { ...d, id: `${Date.now()}-${Math.round(Math.random() * 1e6)}` }],
@@ -199,10 +267,33 @@ export default function App() {
   const pickFromChart = p => { lockBarrier(p); setPickBarrier(false); };
   const applyPlay = () => {
     if (!insight || price == null) return;
-    const dir = insight.bias === 'bearish' ? 'below' : 'above';
+    const play = String(insight.play?.side || '').toLowerCase();
+    const bearish = insight.bias === 'bearish';
+    const dir = play === 'no_touch'
+      ? (bearish ? 'above' : 'below')
+      : (bearish ? 'below' : 'above');
     const pct = insight.bias === 'neutral' ? 1 : defaultTouchPct(symbol);
     lockBarrier(barrierFromPercent(price, dir, pct, barrierPip));
     setPickBarrier(false);
+  };
+
+  const toggleAiAuto = () => {
+    if (aiAuto.enabled) { setAiAuto(prev => ({ ...prev, enabled: false })); return; }
+    if (!groqKey) { setAiSettings(true); return; }
+    if (!state?.loggedIn) { terminal.toast('Log in to arm AI auto', 'w'); return; }
+    if (!modesFor(symbol).includes('touch')) { terminal.toast('AI auto needs a Touch / No Touch market', 'w'); return; }
+    if (tradeMode !== 'touch') setTradeMode('touch');
+    aiLastInsightRef.current = ai.insight?.at ?? null;
+    setAiTrades(0);
+    setAiLastTradeAt(0);
+    setAiAuto(prev => ({ ...prev, enabled: true }));
+    terminal.toast('AI auto armed — it will trade a fresh high-confidence read', 'info');
+  };
+  const resetAiAuto = () => {
+    aiLastInsightRef.current = ai.insight?.at ?? null;
+    setAiTrades(0);
+    setAiLastTradeAt(0);
+    terminal.toast('AI auto counters reset', 'info');
   };
 
   const addStudy = study => {
@@ -288,6 +379,25 @@ export default function App() {
           if (!modesFor(activeSym).includes(args.mode)) return fail(`${args.mode} is not offered on ${activeInfo.name}.`);
           setTradeMode(args.mode);
           return done(`Trade mode set to ${args.mode}.`);
+        }
+        case 'set_ai_auto': {
+          const enabled = !!args.enabled;
+          if (enabled) {
+            if (!groqKey) return fail('Add a Groq API key first.');
+            if (!state?.loggedIn) return fail('Log in first.');
+            if (!modesFor(activeSym).includes('touch')) return fail('AI auto needs a Touch / No Touch market.');
+            if (tradeMode !== 'touch') setTradeMode('touch');
+            aiLastInsightRef.current = ai.insight?.at ?? null;
+            setAiTrades(0);
+            setAiLastTradeAt(0);
+          }
+          setAiAuto(prev => ({
+            ...prev, enabled,
+            minConfidence: Number.isFinite(+args.min_confidence)
+              ? Math.max(50, Math.min(95, Math.round(+args.min_confidence)))
+              : prev.minConfidence,
+          }));
+          return done(enabled ? 'AI auto armed. It will trade a fresh high-confidence Touch / No Touch read.' : 'AI auto disarmed.');
         }
         case 'set_stake': {
           const min = venueMin(quoteCur, tradeMode, activeInfo.group);
@@ -413,6 +523,7 @@ export default function App() {
             store={terminal.store}
             tick={tick}
             selected={symbol}
+            aiWatch={aiWatch}
             onSelect={s => { terminal.setSymbol(s); if (window.innerWidth <= 1080) setWatchOpen(false); }}
             onCollapse={() => setWatchOpen(false)}
           />
@@ -522,6 +633,7 @@ export default function App() {
               onAddPositionBox={handlePositionBox}
               onToolChange={setTool}
               aiStatus={ai.status}
+              aiAutoArmed={aiAuto.enabled}
               aiError={ai.error}
               onOpenAi={() => setAiSettings(true)}
               onRefreshAi={refreshAi}
@@ -546,6 +658,15 @@ export default function App() {
                 duration={touchDuration}
                 unit={touchUnit}
                 onDurationChange={(d, u) => { setTouchDuration(d); setTouchUnit(u); }}
+                aiAuto={aiAuto}
+                aiPlan={aiPlan}
+                aiTrades={aiTrades}
+                onAiAutoToggle={toggleAiAuto}
+                onAiConfidence={v => setAiAuto(prev => ({ ...prev, minConfidence: Math.max(50, Math.min(95, Math.round(+v || prev.minConfidence))) }))}
+                onAiDistance={v => setAiAuto(prev => ({ ...prev, distancePct: Number.isFinite(+v) && +v > 0 ? +v : null }))}
+                onAiReset={resetAiAuto}
+                hasGroqKey={!!groqKey}
+                onOpenAi={() => setAiSettings(true)}
                 onExit={() => setChartFull(false)}
               />
             )}
@@ -589,6 +710,15 @@ export default function App() {
                 duration={touchDuration}
                 unit={touchUnit}
                 onDurationChange={(d, u) => { setTouchDuration(d); setTouchUnit(u); }}
+                aiAuto={aiAuto}
+                aiPlan={aiPlan}
+                aiTrades={aiTrades}
+                onAiAutoToggle={toggleAiAuto}
+                onAiConfidence={v => setAiAuto(prev => ({ ...prev, minConfidence: Math.max(50, Math.min(95, Math.round(+v || prev.minConfidence))) }))}
+                onAiDistance={v => setAiAuto(prev => ({ ...prev, distancePct: Number.isFinite(+v) && +v > 0 ? +v : null }))}
+                onAiReset={resetAiAuto}
+                hasGroqKey={!!groqKey}
+                onOpenAi={() => setAiSettings(true)}
                 positionBox={latestBox}
                 onClearPositionBox={() => setDrawingsBySym(p => ({ ...p, [symbol]: (p[symbol] || []).filter(d => d.kind !== 'position') }))}
                 positions={state?.positions ?? []}
@@ -626,7 +756,8 @@ export default function App() {
           symbol, name: info.name, timeframe: tf, price,
           tradeMode, stake: stakeQuote, multiplier, loggedIn: !!state?.loggedIn,
           modes: modesFor(symbol), positions: (state?.positions ?? []).map(p => ({ id: p.id, symbol: p.symbol, kind: p.kind, side: p.side })),
-          ai: insight ? { verdict: insight.verdict, confidence: insight.confidence, bias: insight.bias } : null,
+          ai: insight ? { verdict: insight.verdict, confidence: insight.confidence, bias: insight.bias, play: insight.play?.side } : null,
+          aiAuto: { enabled: aiAuto.enabled, minConfidence: aiAuto.minConfidence, trades: aiTrades, status: aiPlan.reason },
         }}
       />
       {!chatOpen && <button className="chat-fab" onClick={() => setChatOpen(true)} type="button" title="Open Groq trading assistant">AI</button>}

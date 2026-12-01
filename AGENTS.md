@@ -8,7 +8,8 @@ commodities, stock indices and crypto). It imports 10,000 ticks per market into
 a 19-timeframe ladder, folds them into time bars, fixed-tick bars and a raw tick
 chart, computes 40+ indicators and chart studies, writes a live market read plus
 a price-action/market-structure verdict on the chart, and places **manual Touch /
-No Touch and Multipliers** contracts. Touch/No Touch barriers are set by
+No Touch and Multipliers** contracts. An opt-in **AI auto** path can turn a fresh
+Groq Touch / No Touch read into an order after a confidence and risk gate. Touch/No Touch barriers are set by
 percentage, picked off the chart or dragged directly on it; Multipliers are
 leveraged long/short positions with live commission and stop-out, closed at
 market from the position row. A **full-screen chart mode** carries one-click
@@ -17,10 +18,12 @@ labels, BOS and CHoCH live. The connection layer is the real Deriv public market
 socket plus the authenticated trading socket; the chart and UI are our own, with
 no Deriv UI packages. The watchlist carries all 61 supported markets.
 
-The old strategy builder, backtester, single-market strategy engines, scan/tune engines, marketing
-clone, payments paths and the `bot.html` dashboard are gone. There is **no
-autotrading**: the terminal is manual only. What remains is charting, the live
-read, market-structure analysis and Touch / No Touch + Multipliers execution.
+The old strategy builder, backtester, single-market strategy engines, scan/tune
+engines, marketing clone, payments paths and the `bot.html` dashboard are gone.
+Execution is manual by default. The only automated path is **AI auto**, which is
+off until armed, uses a fresh Groq read, and is limited to Touch / No Touch. What
+remains is charting, the live read, market-structure analysis, a deterministic
+cross-market setup scan and Touch / No Touch + Multipliers execution.
 
 ## deriv-replica
 
@@ -47,12 +50,13 @@ without logging in. Run `npm test` before pushing — CI
 src/
   main.jsx              boot; completes OAuth PKCE on the /callback route
   App.jsx               shell: top bar, watchlist, chart toolbar, dock, status bar
-  components/           Chart, TradePanel, QuickTrade, ChatPanel, GroqSettings,
-                        Watchlist, StatusBar, Modals
+  components/           Chart, TradePanel, QuickTrade, AiAutoPanel, ChatPanel,
+                        GroqSettings, Watchlist, StatusBar, Modals
   lib/                  derivClient, oauth, symbols, marketStore, indicators,
                         indicatorRegistry, studies, contracts, terminal,
                         useTerminal, usePayout, useProposal, priceAction, groq,
-                        aiContext, chartView, format, volume, ticker
+                        aiContext, aiTrader, marketWatch, chartView, format, volume,
+                        ticker
 ```
 
 ## Markets and manual contract modes
@@ -161,7 +165,8 @@ exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
 - Self-contained SVG: candles / Heikin-Ashi / line / area, **move-volume**
   histogram, price-scale overlays (EMA/SMA/BB/SuperTrend/VWAP/PSAR/Ichimoku/…)
   and each sub study in its own pane. A price floor of 120px bounds how many sub
-  panes fit.
+  panes fit. The newest candle stops one 24–44px gutter short of the price axis,
+  so the live candle and its wick stay clear of the axis tags.
 - **Live market structure marks**: confirmed swing pivots are labelled
   `HH / HL / LH / LL`, the AI levels draw `S`/`R` support and resistance lines,
   and `BOS` / `CHoCH` levels are drawn as labelled dashed lines. The AI card also
@@ -187,6 +192,41 @@ exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
 - **Groq AI read** (`groq.js` + `Chart.jsx`). A floating card shows the model's
   bias, confidence, four factors and nearest levels; see the Groq AI section
   below. The card collapses to a pill and the `AI READ` chip hides it.
+
+## AI auto and the desk scan
+
+- **`aiTrader.js` is the gate, not the analyst.** `aiTouchPlan` receives the
+  latest normalized Groq insight, spot, the current ticket (stake, duration,
+  unit), the market's modes and the session counters. It returns an order only
+  when every condition holds: AI auto is armed, the session is authorised, the
+  market feed is live, the market offers Touch, no contract is open or in flight, the session trade cap
+  is not reached, the cooldown has elapsed, the read is fresh and not already
+  processed, bias is bullish/bearish, confidence clears `minConfidence`, and the
+  model named a `touch` or `no_touch` side. Touch follows the bias (above when
+  bullish, below when bearish); No Touch puts the barrier against the bias.
+  Barrier distance is `distancePct` when set, otherwise the symbol default
+  (0.25%); No Touch gets at least 0.5% so the venue can quote it.
+- **Arming is session-only.** `synth_ai_auto` persists the confidence gate,
+  trade cap, cooldown and distance, but `enabled` always loads false. Arming
+  requires a Groq key and a logged-in session; it switches the desk to Touch /
+  No Touch. Arming marks the current read as processed, so the first order must
+  come from the next fresh read. Defaults: 72% confidence, 3 trades, 90s cooldown,
+  one contract at a time.
+- **App wiring.** `App.jsx` computes the plan every render and an effect places
+  `terminal.placeTouch` only when `aiPlan.ok`; it records the insight timestamp,
+  increments the trade counter and logs/toasts the action. The gate is rendered
+  in `AiAutoPanel.jsx` at the top of the trade desk with ARM/DISARM, the
+  confidence slider, distance override, trade count and reset. The chart's AI
+  card shows an `AUTO` badge while armed.
+- **The assistant can arm it, never order.** `ASSISTANT_TOOLS` has
+  `set_ai_auto` (enabled, optional `min_confidence`) but no order tool. The
+  assistant system prompt keeps execution behind the gate.
+- **`marketWatch.js` is a deterministic scan.** While the watchlist is open,
+  `App.jsx` runs `analyzePriceAction` over every subscribed market every 12s,
+  keeps confirmed/armed/late setups with a bias, and ranks them by quality plus
+  state. `Watchlist.jsx` shows the top five in an `AI WATCH` block; clicking one
+  selects the market for the chart and Groq read. It spends no API calls and is
+  not a second trading engine.
 
 ## Manual Touch / No Touch trading
 
@@ -320,7 +360,9 @@ Suites: `symbols.test.mjs` (61-market catalogue, pip sizes, modes and ladders),
 `priceAction.test.mjs` (structure, swing labels, FVG, confirmed/armed/late, no
 look-ahead), `chartView.test.mjs`, `contracts.test.mjs` (touch mapping, barrier derivation,
 percentage round-trip, proposal), `money.test.mjs` (KES/USD display, venue
-minimum), `groq.test.mjs` (model choice and the no-order-tool guard),
+minimum), `groq.test.mjs` (model choice, AI-auto tool and the no-order-tool guard),
+`aiTrader.test.mjs` (confidence/risk gate, barrier side, cooldowns and staleness),
+`marketWatch.test.mjs` (setup scoring and ranking),
 `terminal.test.mjs` (manual execution state, session bookkeeping,
 touch and Multiplier proposals and market-sell closing) and
 `connection.test.mjs` (reconnect loop, stream health, `close()` and second-socket

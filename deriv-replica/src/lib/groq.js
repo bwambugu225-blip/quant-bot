@@ -94,10 +94,11 @@ Return ONLY a JSON object with this exact shape:
   "confidence": 0-100,
   "bullets": [{"key":"Trend","value":"...","tone":"up|down|flat|hot"}],
   "note": "one or two short sentences",
-  "play": {"side":"touch|no_touch|long|short|wait","text":"one short instruction"},
+  "play": {"side":"touch|no_touch|wait","text":"one short instruction; name the barrier direction"},
   "levels": {"support": number|null, "resistance": number|null}
 }
-Keep bullets to 4-5 rows. Use the actual price scale. Be terse and institutional.`;
+Keep bullets to 4-5 rows. Use the actual price scale. Be terse and institutional.
+For a Touch ticket, Touch follows the bias (barrier above when bullish, below when bearish); No Touch puts the barrier against the bias. Use wait when the evidence is mixed.`;
 
 export async function analyzeMarket({ key, symbol, info, timeframe, candles, price, setup, signal, force = false }) {
   if (!key) throw new GroqError('Add a Groq API key in AI settings.', 0);
@@ -160,6 +161,13 @@ export const ASSISTANT_TOOLS = [
     function: {
       name: 'set_trade_mode', description: 'Choose the manual contract family.',
       parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['touch', 'multiplier'] } }, required: ['mode'] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_ai_auto', description: 'Arm or disarm AI auto trading. When armed, the desk turns a fresh high-confidence Groq Touch/No Touch read into an order after its risk checks pass. This never places an order by itself.',
+      parameters: { type: 'object', properties: { enabled: { type: 'boolean' }, min_confidence: { type: 'number', description: '50-95 confidence gate' } }, required: ['enabled'] },
     },
   },
   {
@@ -245,9 +253,9 @@ const ASSISTANT_SYSTEM = `You are the in-app trading assistant for SYNTH DESK.
 You can inspect the current market context and call the supplied tools to set up the app.
 Rules:
 - Never claim a trade is guaranteed.
-- Never place, close or modify a trade; execution stays manual in the trade desk.
+- Never place, close or modify a trade directly. The only automated path is the confidence-gated AI auto trader, which you may arm or disarm.
 - Touch and No Touch are unavailable on crypto; Multipliers are unavailable on stock indices.
-- You may set the market, timeframe, bars, trade mode, stake, multiplier and barrier, but the trader presses the order button.
+- You may set the market, timeframe, bars, trade mode, stake, multiplier and barrier, and arm/disarm the confidence-gated AI auto trader. You never place, close or modify a trade directly.
 - Keep replies short and concrete. After using a tool, report what changed.
 - Do not invent prices or P&L.`;
 
