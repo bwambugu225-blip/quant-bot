@@ -82,20 +82,14 @@ test('Local AI assistant parses natural-language commands into tool calls and an
   assert.match(readReply.content, /LOCAL AI/);
 });
 
-test('aiEngine falls back to Gemini on Groq rate limit and to Local AI when remote fails', async () => {
+test('aiEngine uses Gemini when available and falls back to Local AI when the server fails', async () => {
   const tape = buildSampleTrend();
   const origFetch = globalThis.fetch;
   try {
-    // Case 1: Groq returns 429 rate-limit -> Gemini /api/gemini/analyze succeeds
+    // Case 1: Gemini /api/gemini/analyze succeeds
     let calls = [];
     globalThis.fetch = async (url) => {
       calls.push(String(url));
-      if (String(url).includes('api.groq.com')) {
-        return new Response(JSON.stringify({ error: { message: 'Rate limit exceeded' } }), {
-          status: 429,
-          headers: { 'content-type': 'application/json', 'retry-after': '10' },
-        });
-      }
       if (String(url).includes('/api/gemini/analyze')) {
         return new Response(JSON.stringify({
           model: 'gemini-4-hydrogen',
@@ -103,7 +97,7 @@ test('aiEngine falls back to Gemini on Groq rate limit and to Local AI when remo
             bias: 'bullish',
             confidence: 81,
             bullets: [{ key: 'Trend', value: 'UP', tone: 'up' }],
-            note: 'Gemini fallback read.',
+            note: 'Gemini read.',
             play: { side: 'touch', text: 'Touch above value.' },
             levels: { support: 115.2, resistance: 118.5 },
           },
@@ -113,7 +107,6 @@ test('aiEngine falls back to Gemini on Groq rate limit and to Local AI when remo
     };
 
     const resGemini = await analyzeWithFallback({
-      key: 'gsk_test',
       symbol: 'R_75',
       info: { name: 'Volatility 75 Index' },
       timeframe: '5s',
@@ -126,13 +119,12 @@ test('aiEngine falls back to Gemini on Groq rate limit and to Local AI when remo
     assert.equal(resGemini.insight.confidence, 81);
     assert.ok(calls.some(u => u.includes('/api/gemini/analyze')));
 
-    // Case 2: Both Groq and Gemini fail -> Local AI activates seamlessly
+    // Case 2: Gemini fails -> Local AI activates seamlessly
     globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Offline' }), {
       status: 503,
       headers: { 'content-type': 'application/json' },
     });
     const resLocal = await analyzeWithFallback({
-      key: '',
       symbol: 'R_75',
       info: { name: 'Volatility 75 Index' },
       timeframe: '5s',
@@ -144,7 +136,6 @@ test('aiEngine falls back to Gemini on Groq rate limit and to Local AI when remo
     assert.equal(resLocal.insight.source, 'local');
 
     const chatLocal = await assistantWithFallback({
-      key: '',
       messages: [{ role: 'user', content: 'What is the chart saying?' }],
       context: { symbol: 'R_75', timeframe: '5s', price: tape[tape.length - 1].close },
       candles: tape,

@@ -1,4 +1,4 @@
-// Compact, deterministic market context for Groq, Gemini, and Local AI.
+// Compact, deterministic market context for Gemini and Local AI.
 // The model gets the recent tape plus a small indicator snapshot; it never gets
 // the whole 10,000-tick buffer.
 import { indicatorSnapshot } from './indicators.js';
@@ -61,7 +61,7 @@ export function buildAnalysisContext({ symbol, info, timeframe, candles, price, 
 
 export function normalizeAnalysis(
   raw,
-  { model = 'groq', source = 'groq', at = Date.now(), fallbackReason = null, recommendedPct = null } = {},
+  { model = 'local', source = 'local', at = Date.now(), fallbackReason = null, recommendedPct = null } = {},
 ) {
   if (!raw || typeof raw !== 'object') return null;
   const biasRaw = String(raw.bias || raw.verdict || '').toLowerCase();

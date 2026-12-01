@@ -18,7 +18,7 @@ const PCT_PRESETS = [0.1, 0.25, 0.5, 1, 2];
 const STAKE_PRESETS = [0.35, 0.5, 1, 5];
 
 export default function TradePanel({
-  auth, onLogin, onTrade, client, symbol, price,
+  auth, ready = true, onLogin, onTrade, client, symbol, price,
   accountCurrency = CURRENCY, displayCurrency = CURRENCY,
   barrier, setBarrier, pickBarrier, setPickBarrier,
   positions = [], reports = [], pnl = 0, wins = 0, losses = 0,
@@ -29,7 +29,7 @@ export default function TradePanel({
   positionBox = null, onClearPositionBox = () => {},
   aiAuto = null, aiPlan = null, aiTrades = 0,
   onAiAutoToggle = () => {}, onAiConfidence = () => {}, onAiDistance = () => {}, onAiReset = () => {},
-  hasGroqKey = false, aiProvider = 'local', setup = null, onOpenAi = () => {},
+  aiProvider = 'local', setup = null,
 }) {
   const pip = decimalsFor(symbol);
   const barrierPip = barrierDecimals(symbol);
@@ -154,7 +154,7 @@ export default function TradePanel({
 
   const place = side => {
     if (!auth) { onLogin(); return; }
-    if (barrier == null || !Number.isFinite(price)) return;
+    if (!ready || barrier == null || !Number.isFinite(price)) return;
     setBusy(true);
     onTrade({ side, barrier, stake, duration, unit });
     setTimeout(() => setBusy(false), 700);
@@ -162,6 +162,7 @@ export default function TradePanel({
 
   const placeMultiplier = side => {
     if (!auth) { onLogin(); return; }
+    if (!ready) return;
     setBusy(true);
     onMultiplier({ side, stake, multiplier, kind: 'multiplier' });
     setTimeout(() => setBusy(false), 700);
@@ -222,13 +223,11 @@ export default function TradePanel({
         distance={aiAuto?.distancePct ?? null}
         trades={aiTrades}
         maxTrades={aiAuto?.maxTrades ?? 3}
-        hasKey={hasGroqKey}
         aiProvider={aiProvider}
         onToggle={onAiAutoToggle}
         onConfidence={onAiConfidence}
         onDistance={onAiDistance}
         onReset={onAiReset}
-        onOpenAi={onOpenAi}
       />
 
       {setup && setup.strategy && setup.strategy.side !== 'wait' && activeMode === 'touch' && (
@@ -384,12 +383,12 @@ export default function TradePanel({
 
       {activeMode === 'touch' ? (
         <div className="trade__btns">
-          <button className="trade-btn trade-btn--touch" onClick={() => place('touch')} disabled={busy || barrier == null || touchPayout === null} type="button">
+          <button className="trade-btn trade-btn--touch" onClick={() => place('touch')} disabled={busy || (auth && !ready) || barrier == null} type="button">
             <span className="trade-btn__label">Touch</span>
             <span className="trade-btn__sub">{payoutText(touchPayout)}</span>
             <span className="trade-btn__pct">{touchPayout != null && pctOf(touchPayout) != null ? `${pctOf(touchPayout) >= 0 ? '+' : ''}${pctOf(touchPayout).toFixed(0)}%` : ''}</span>
           </button>
-          <button className="trade-btn trade-btn--notouch" onClick={() => place('no_touch')} disabled={busy || barrier == null || noTouchPayout === null} type="button">
+          <button className="trade-btn trade-btn--notouch" onClick={() => place('no_touch')} disabled={busy || (auth && !ready) || barrier == null} type="button">
             <span className="trade-btn__label">No Touch</span>
             <span className="trade-btn__sub">{payoutText(noTouchPayout)}</span>
             <span className="trade-btn__pct">{noTouchPayout != null && pctOf(noTouchPayout) != null ? `${pctOf(noTouchPayout) >= 0 ? '+' : ''}${pctOf(noTouchPayout).toFixed(0)}%` : ''}</span>
@@ -397,12 +396,12 @@ export default function TradePanel({
         </div>
       ) : (
         <div className="trade__btns">
-          <button className="trade-btn trade-btn--up" onClick={() => placeMultiplier('up')} disabled={busy || longQuote.status === 'error'} type="button">
+          <button className="trade-btn trade-btn--up" onClick={() => placeMultiplier('up')} disabled={busy || (auth && !ready)} type="button">
             <span className="trade-btn__label">Long</span>
             <span className="trade-btn__sub">{quoteText(longQuote)}</span>
             <span className="trade-btn__pct">x{multiplier}</span>
           </button>
-          <button className="trade-btn trade-btn--down" onClick={() => placeMultiplier('down')} disabled={busy || shortQuote.status === 'error'} type="button">
+          <button className="trade-btn trade-btn--down" onClick={() => placeMultiplier('down')} disabled={busy || (auth && !ready)} type="button">
             <span className="trade-btn__label">Short</span>
             <span className="trade-btn__sub">{quoteText(shortQuote)}</span>
             <span className="trade-btn__pct">x{multiplier}</span>
@@ -415,11 +414,15 @@ export default function TradePanel({
           ? 'Touch wins if the price reaches the barrier before expiry. No Touch wins if it never does. Both sides are quoted live before you commit.'
           : 'Multipliers stay open until you close them or the venue stops them out. Commission and stop-out are quoted live before you commit.'}
       </p>
-      {!auth && (
+      {!auth ? (
         <button className="btn btn--primary trade__login" onClick={onLogin} type="button">
           Log in to place trades
         </button>
-      )}
+      ) : !ready ? (
+        <button className="btn trade__login" disabled type="button">
+          Connecting to the trading socket…
+        </button>
+      ) : null}
 
       <div className="trade__hint">
         {activeMode === 'touch'

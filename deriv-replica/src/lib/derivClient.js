@@ -323,12 +323,14 @@ export class DerivClient {
   // returns a fresh access token; when present it is consulted before every
   // authenticated REST call so an expired OAuth session refreshes in place.
   async authorize(token, options = {}) {
+    if (this.token && this.token !== token) this._oauthAccounts = null;
     this.token = token;
     this.loggedIn = true;
     this.authMode = options.authMode || this.authMode || 'oauth';
     if (options.tokenProvider !== undefined) this._tokenProvider = options.tokenProvider;
     let accounts = this._oauthAccounts;
     let restError = null;
+    let rejected = false;
     try {
       if (!accounts || !accounts.length) {
         const resp = await fetch(REST_ACCOUNTS, {
@@ -343,6 +345,7 @@ export class DerivClient {
           }));
           this._oauthAccounts = accounts;
         } else {
+          rejected = resp.status === 401 || resp.status === 403;
           restError = body?.errors?.[0]?.message || body?.error?.message || `HTTP ${resp.status}`;
           this.emit('log', { t: `[AUTH] REST accounts: ${restError}`, k: 'w' });
         }
@@ -354,11 +357,16 @@ export class DerivClient {
         const wsAuth = await this._wsAuthorize(token);
         if (wsAuth && wsAuth.length) { accounts = wsAuth; this._oauthAccounts = accounts; }
       } catch (e) {
+        if (e.rejected) rejected = true;
+        if (rejected) { this.loggedIn = false; this.auth = false; }
         this.emit('log', { t: `[AUTH] WS authorize failed: ${e.message}`, k: 'e' });
         throw new Error(e.message || restError || 'Authorization failed — check your token');
       }
     }
-    if (!accounts || !accounts.length) throw new Error(restError || 'Could not fetch Deriv accounts — check your token');
+    if (!accounts || !accounts.length) {
+      if (rejected) { this.loggedIn = false; this.auth = false; }
+      throw new Error(restError || 'Could not fetch Deriv accounts — check your token');
+    }
 
     const isDemo = a => a.account.startsWith('VR') || a.isDemo === true;
     const preferred = 'real';
@@ -458,7 +466,12 @@ export class DerivClient {
           const isVirtual = acc.is_virtual === 1 || acc.is_virtual === true || acc.loginid?.startsWith('VR');
           resolve([{ account: acc.loginid, token, currency: acc.currency || 'USD', isDemo: isVirtual, balance: parseFloat(acc.balance || 0) }]);
         } else if (msg.error) {
-          if (!done) { done = true; clearTimeout(t); ws.close(); reject(new Error(msg.error.message || msg.error.code || 'authorize error')); }
+          if (!done) {
+            done = true; clearTimeout(t); ws.close();
+            const err = new Error(msg.error.message || msg.error.code || 'authorize error');
+            err.rejected = true;
+            reject(err);
+          }
         }
       };
       ws.onopen = () => ws.send(JSON.stringify({ authorize: token }));

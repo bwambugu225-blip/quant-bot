@@ -3,10 +3,10 @@
 A chart-first desk for **Deriv's multi-asset catalogue**: synthetic indices,
 forex, commodities, stock indices and crypto — 61 markets. It imports 10,000
 ticks per market, builds candles on a 19-timeframe ladder and fixed tick-count
-bars, draws a Groq AI read, its nearest levels and live market-structure marks,
+bars, draws a Gemini/Local AI read, its nearest levels and live market-structure marks,
 and places **manual Touch / No Touch and Multipliers** contracts. A full-screen
 chart mode adds one-click execution for both families without leaving the chart.
-An opt-in **AI auto** gate can turn a fresh high-confidence Groq Touch / No Touch
+An opt-in **AI auto** gate can turn a fresh high-confidence AI Touch / No Touch
 read into an order, and an **AI WATCH** scan ranks setups across the catalogue.
 Money is shown in **KES**; the default Touch stake is **KES 0.35** (Multipliers
 start at the 1 USD equivalent).
@@ -26,19 +26,18 @@ nothing is pre-baked and no reading is a promise about the next tick.
   Parabolic SAR overlays; every registry indicator can be added as a
   price-scale study or its own pane via **+ Indicator**; horizontal and trend
   line drawings stay per symbol in `localStorage`.
-- **Groq AI read on the chart.** A floating card states the bias (`BULLISH` /
+- **AI read on the chart.** A floating card states the bias (`BULLISH` /
   `BEARISH` / `NEUTRAL`), confidence, four factors (trend, momentum, volatility,
-  key levels) and the evidence. Add a Groq key from the header; without one the
-  card asks you to connect rather than showing a rule-based substitute. Nearest
+  key levels) and the evidence. The read comes from the Gemini proxy when reachable and falls back to the on-device model, so it always renders. Nearest
   swing **resistance / support** are drawn on the price plot. The card collapses
   to a pill, the `AI READ` chip hides it, and **Use** sets the trade barrier to
   the play.
-- **AI auto + AI watch.** Arm the gate in the trade desk to let a fresh Groq read
+- **AI auto + AI watch.** Arm the gate in the trade desk to let a fresh AI read
   place a Touch / No Touch order only after the confidence, freshness, cooldown,
   open-contract and session-trade checks pass. It is off on reload and limited to
   one contract at a time (default 72% confidence, 3 trades, 90s cooldown). The
   watchlist's **AI WATCH** block is a deterministic 12s price-action scan of every
-  subscribed market; click a row to load it for the Groq read.
+  subscribed market; click a row to load it for the AI read.
 - **Market structure on the chart.** Confirmed pivots are labelled
   `HH / HL / LH / LL`; support and resistance are drawn as labelled lines and
   break-of-structure (`BOS`) / change-of-character (`CHoCH`) levels are marked
@@ -93,9 +92,8 @@ src/
     Watchlist.jsx       searchable market watch
     TradePanel.jsx      Touch / Multipliers ticket + open / recent positions
     QuickTrade.jsx      one-click strip for the full-screen chart
-    AiAutoPanel.jsx     confidence gate for the Groq auto trader
-    ChatPanel.jsx       Groq assistant with desk tools
-    GroqSettings.jsx    local API-key settings
+    AiAutoPanel.jsx     confidence gate for the AI auto trader
+    ChatPanel.jsx       AI assistant with desk tools
     StatusBar.jsx       feed health, tick rate/age, import, session P&L
     Modals.jsx          Modal, LoginModal, IndicatorPicker, Logs
   lib/
@@ -106,7 +104,7 @@ src/
     indicators.js       the indicator library (classic TA + quantitative family)
     indicatorRegistry.js registry used by studies and the picker
     studies.js          study definitions and series resolution
-    groq.js             Groq analysis + assistant, key storage, throttling
+    aiEngine.js         Gemini → local AI cascade with cooldown
     aiContext.js        compact candle/setup context and strict JSON validation
     aiTrader.js         pure confidence/risk gate for AI auto Touch orders
     marketWatch.js      deterministic setup scoring for the AI WATCH list
@@ -132,11 +130,11 @@ authenticated trading socket.
   revives on focus / online / visibility. Deriv caps one socket at 40
   subscriptions, so the terminal transparently spreads 61 markets over a second
   public socket; the selected market is always subscribed first.
-- **The Groq AI read is model-generated, not a promise.** The app sends the last
-  120 bars, live price, structure setup and indicators to Groq and validates a
-  strict JSON reply. It is throttled to one call per closed bar; without a key
-  the card asks you to connect instead of showing a rule-based substitute. It
-  describes the sample on screen.
+- **The AI read is model-generated, not a promise.** The app sends the last
+  120 bars, live price, structure setup and indicators to the Gemini proxy and validates a
+  strict JSON reply. It is throttled to one call per closed bar; when the proxy
+  is unavailable it falls back to the local model. It describes the sample on
+  screen.
 - **Price precision follows the market.** `decimalsFor(sym)` is the single
   source for quote, barrier, axis and level formatting.
 - **Move volume.** Deriv publishes no traded volume; `volume.js` derives it from
@@ -153,7 +151,7 @@ deterministic tick tapes and a fake client; only the socket boundary is faked.
 Suites cover the 61-market catalogue and its modes/ladders, the store and tick
 bars, the indicator library and the quantitative family, studies, the chart
 window maths, Touch and Multiplier contracts, KES money and Multiplier minimums,
-the Groq assistant's no-order-tool guard, the AI-auto confidence/risk gate and
+the AI assistant's no-order-tool guard, the AI-auto confidence/risk gate and
 setup ranking, terminal execution state (including MULTUP/MULTDOWN and market-sell
 closing) and the connection layer (including second-socket overflow).
 

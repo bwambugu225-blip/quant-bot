@@ -62,7 +62,7 @@ export default function Chart({
   tool = 'cursor', barrier = null, pickBarrier = false, onPickPrice,
   insight = null, setup = null, showInsight = true, onApplyPlay, onBarrierChange = null,
   fullscreen = false, onToggleFullscreen = null, onAddPositionBox = null, onToolChange = null,
-  aiStatus = 'off', aiError = null, aiAutoArmed = false, onOpenAi = null, onRefreshAi = null,
+  aiStatus = 'off', aiError = null, aiAutoArmed = false, onRefreshAi = null,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
@@ -777,7 +777,7 @@ export default function Chart({
             <div className="ai-card__note">
               {aiStatus === 'error'
                 ? (aiError || 'Remote AI unavailable. Local AI will activate once 25 bars are loaded.')
-                : 'Reading incoming bars (Groq primary · Gemini rate-limit fallback · Local AI offline).'}
+                : 'Reading incoming bars (Gemini fallback · Local AI offline).'}
               {onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">ANALYZE NOW</button>}
             </div>
           )}
@@ -785,13 +785,11 @@ export default function Chart({
       )}
 
       {showInsight && insight && (() => {
-        const src = insight.source || 'groq';
-        const srcLabel = src === 'gemini' ? 'GEMINI AI' : src === 'local' ? 'LOCAL AI' : 'GROQ AI';
+        const src = insight.source || 'local';
+        const srcLabel = src === 'gemini' ? 'GEMINI AI' : 'LOCAL AI';
         const srcTitle = src === 'gemini'
           ? 'Gemini 4 Hydrogen fallback'
-          : src === 'local'
-            ? 'Offline deterministic quant AI'
-            : 'Groq primary AI';
+          : 'Offline deterministic quant AI';
         return (
           <div className={`ai-card ai-card--${insight.bias}${aiOpen ? '' : ' is-collapsed'}`}>
             <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title={srcTitle}>

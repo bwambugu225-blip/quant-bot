@@ -919,16 +919,10 @@ body {
 .box-summary__levels { display: flex; justify-content: space-between; gap: 5px; margin-top: 4px; font-family: var(--mono); font-size: 7.5px; color: var(--text-mute); }
 .box-summary__levels b { color: var(--text-dim); font-weight: 600; }
 
-/* ── Groq assistant / settings ────────────────────────────────────────── */
+/* ── AI engine status ─────────────────────────────────────────────────── */
 .topbtn--ai { position: relative; gap: 5px; }
 .topbtn__dot { width: 5px; height: 5px; border-radius: 50%; background: var(--text-mute); display: block; }
 .topbtn__dot.is-on { background: var(--up); }
-.groq-set { display: flex; flex-direction: column; gap: 12px; }
-.groq-set__lede { margin: 0; font-size: 11px; line-height: 1.55; color: var(--text-dim); }
-.groq-set__meta { font-family: var(--mono); font-size: 8.5px; color: var(--text-mute); line-height: 1.5; }
-.groq-set__meta b { color: var(--accent); font-weight: 600; }
-.groq-set__meta code { color: var(--gold); font-size: 8px; }
-.groq-set__actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .chat-fab {
   position: fixed; right: 18px; bottom: 40px; z-index: 20;
@@ -1040,11 +1034,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .chat__model.is-gemini { color: var(--gold); }
 .chat__model.is-local { color: var(--up); }
-.chat__keybtn {
-  border: 1px solid var(--line-2); border-radius: 4px; background: transparent;
-  color: var(--text-dim); font-family: var(--mono); font-size: 8px; padding: 2px 6px;
-}
-.chat__keybtn:hover { border-color: var(--accent); color: var(--accent); }
 
 .strat-pill {
   margin: 0 0 9px; padding: 8px 9px; border-radius: 6px;

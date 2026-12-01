@@ -4,7 +4,6 @@ import Watchlist from './components/Watchlist.jsx';
 import TradePanel from './components/TradePanel.jsx';
 import QuickTrade from './components/QuickTrade.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
-import GroqSettings from './components/GroqSettings.jsx';
 import StatusBar from './components/StatusBar.jsx';
 import { Modal, LoginModal, IndicatorPicker, Logs } from './components/Modals.jsx';
 import { useTerminal } from './lib/useTerminal.js';
@@ -17,7 +16,6 @@ import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
 import { studyKey, defaultStudy } from './lib/studies.js';
 import { analyzePriceAction } from './lib/priceAction.js';
 import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money, venueMin } from './lib/format.js';
-import { getGroqKey, setGroqKey } from './lib/groq.js';
 import { analyzeWithFallback } from './lib/aiEngine.js';
 import { AI_AUTO_DEFAULTS, aiTouchPlan, normalizeAiAuto } from './lib/aiTrader.js';
 import { rankSetups } from './lib/marketWatch.js';
@@ -85,8 +83,6 @@ export default function App() {
   const [aiLastTradeAt, setAiLastTradeAt] = React.useState(0);
   const [aiWatch, setAiWatch] = React.useState([]);
   const aiLastInsightRef = React.useRef(null);
-  const [groqKey, setGroqKeyState] = React.useState(() => getGroqKey());
-  const [aiSettings, setAiSettings] = React.useState(false);
   const [chatOpen, setChatOpen] = React.useState(false);
   const [mobileTab, setMobileTab] = React.useState('chart'); // chart | trade | markets | ai
   const [isOnline, setIsOnline] = React.useState(() => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true));
@@ -95,7 +91,7 @@ export default function App() {
     insight: null,
     error: null,
     at: null,
-    provider: groqKey ? 'groq' : 'gemini',
+    provider: 'gemini',
   });
 
   const symbol = state?.selectedSymbol || 'R_75';
@@ -197,9 +193,9 @@ export default function App() {
       insight: null,
       error: null,
       at: null,
-      provider: !isOnline ? 'local' : groqKey ? 'groq' : 'gemini',
+      provider: !isOnline ? 'local' : 'gemini',
     }));
-  }, [symbol, tf, barSource, tickSize, groqKey, isOnline]);
+  }, [symbol, tf, barSource, tickSize, isOnline]);
 
   React.useEffect(() => {
     if (lastEpoch == null || candles.length < 25) return undefined;
@@ -212,7 +208,7 @@ export default function App() {
       setAi(prev => ({ ...prev, status: 'loading', error: null }));
       try {
         const res = await analyzeWithFallback({
-          key: groqKey, symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
+          symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
           candles, price, setup,
         });
         if (reqId !== aiReqRef.current) return;
@@ -235,14 +231,14 @@ export default function App() {
     return () => clearTimeout(timer);
     // setup is intentionally read at request time; only a new closed bar schedules a call.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groqKey, symbol, tf, barSource, tickSize, lastEpoch, isOnline]);
+  }, [symbol, tf, barSource, tickSize, lastEpoch, isOnline]);
 
   const refreshAi = async () => {
     const reqId = ++aiReqRef.current;
     setAi(prev => ({ ...prev, status: 'loading', error: null }));
     try {
       const res = await analyzeWithFallback({
-        key: groqKey, symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
+        symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
         candles, price, setup, force: true,
       });
       if (reqId !== aiReqRef.current) return;
@@ -507,8 +503,8 @@ export default function App() {
 
   const marketLive = !!health?.connected && (health?.age == null || health.age < 5000);
   const feedState = !isOnline ? 'OFFLINE' : marketLive ? 'LIVE' : health?.connected ? 'FEED' : 'LINKING';
-  const aiProvider = ai.provider || (isOnline ? (groqKey ? 'groq' : 'gemini') : 'local');
-  const aiTag = aiProvider === 'groq' ? 'GROQ' : aiProvider === 'gemini' ? 'GEMINI' : 'LOCAL AI';
+  const aiProvider = ai.provider || (isOnline ? 'gemini' : 'local');
+  const aiTag = aiProvider === 'gemini' ? 'GEMINI' : 'LOCAL AI';
 
   const selectMobileTab = tab => {
     setMobileTab(tab);
@@ -545,9 +541,9 @@ export default function App() {
             <button key={c} className={`curs__btn${displayCurrency === c ? ' is-on' : ''}`} onClick={() => setDisplayCurrency(c)} type="button">{c}</button>
           ))}
         </div>
-        <button className={`topbtn topbtn--ai${aiProvider !== 'local' ? ' is-on' : ''}`} onClick={() => setAiSettings(true)} type="button" title="AI engine & optional Groq key">
-          {aiTag}<span className={`topbtn__dot${aiProvider === 'groq' ? ' is-on' : aiProvider === 'gemini' ? ' is-fb' : ''}`} />
-        </button>
+        <span className={`topbtn topbtn--ai${aiProvider !== 'local' ? ' is-on' : ''}`} title="Active AI engine">
+          {aiTag}<span className={`topbtn__dot${aiProvider === 'gemini' ? ' is-fb' : ''}`} />
+        </span>
         <button className="topbtn topbtn--quiet topbtn--log" onClick={() => setLogOpen(true)} type="button">Log</button>
         {state?.loggedIn ? (
           <div className="acct">
@@ -696,12 +692,12 @@ export default function App() {
               aiStatus={ai.status}
               aiAutoArmed={aiAuto.enabled}
               aiError={ai.error}
-              onOpenAi={() => setAiSettings(true)}
               onRefreshAi={refreshAi}
             />
             {chartFull && (
               <QuickTrade
                 auth={!!state?.loggedIn}
+                ready={!!state?.auth}
                 onLogin={() => setLoginOpen(true)}
                 onTrade={order => terminal.placeTouch(order)}
                 client={client}
@@ -726,9 +722,7 @@ export default function App() {
                 onAiConfidence={v => setAiAuto(prev => ({ ...prev, minConfidence: Math.max(50, Math.min(95, Math.round(+v || prev.minConfidence))) }))}
                 onAiDistance={v => setAiAuto(prev => ({ ...prev, distancePct: Number.isFinite(+v) && +v > 0 ? +v : null }))}
                 onAiReset={resetAiAuto}
-                hasGroqKey={!!groqKey}
                 aiProvider={aiProvider}
-                onOpenAi={() => setAiSettings(true)}
                 onExit={() => setChartFull(false)}
               />
             )}
@@ -748,6 +742,7 @@ export default function App() {
             <div className="dock__scroll">
               <TradePanel
                 auth={!!state?.loggedIn}
+                ready={!!state?.auth}
                 onLogin={() => setLoginOpen(true)}
                 onTrade={order => terminal.placeTouch(order)}
                 client={client}
@@ -779,10 +774,8 @@ export default function App() {
                 onAiConfidence={v => setAiAuto(prev => ({ ...prev, minConfidence: Math.max(50, Math.min(95, Math.round(+v || prev.minConfidence))) }))}
                 onAiDistance={v => setAiAuto(prev => ({ ...prev, distancePct: Number.isFinite(+v) && +v > 0 ? +v : null }))}
                 onAiReset={resetAiAuto}
-                hasGroqKey={!!groqKey}
                 aiProvider={aiProvider}
                 setup={setup}
-                onOpenAi={() => setAiSettings(true)}
                 positionBox={latestBox}
                 onClearPositionBox={() => setDrawingsBySym(p => ({ ...p, [symbol]: (p[symbol] || []).filter(d => d.kind !== 'position') }))}
                 positions={state?.positions ?? []}
@@ -819,28 +812,10 @@ export default function App() {
 
       {indOpen && <IndicatorPicker existing={studies} onAdd={addStudy} onClose={() => setIndOpen(false)} />}
       {loginOpen && <LoginModal onToken={login} onOAuth={loginWithOAuth} onClose={() => setLoginOpen(false)} />}
-      {aiSettings && (
-        <GroqSettings
-          onClose={() => setAiSettings(false)}
-          onSave={key => {
-            setGroqKey(key);
-            setGroqKeyState(key);
-            aiSigRef.current = '';
-            setAi(prev => ({
-              ...prev,
-              status: 'idle',
-              insight: key ? prev.insight : null,
-              error: null,
-              provider: !isOnline ? 'local' : key ? 'groq' : 'gemini',
-            }));
-          }}
-        />
-      )}
       <ChatPanel
         open={chatOpen || mobileTab === 'ai'}
         mobileDocked={mobileTab === 'ai'}
         onClose={() => { setChatOpen(false); if (mobileTab === 'ai') setMobileTab('chart'); }}
-        onOpenSettings={() => setAiSettings(true)}
         onAction={runAssistantAction}
         candles={candles}
         setup={setup}

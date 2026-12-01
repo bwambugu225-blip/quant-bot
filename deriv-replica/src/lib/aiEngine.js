@@ -1,14 +1,6 @@
-// 3-Tier AI Cascade Engine:
-//   1. Groq (primary when user key is set, online, and not rate-limited)
-//   2. Gemini (server-side /api/gemini/* fallback on Groq rate limit / error / missing key)
-//   3. Local AI (zero-network deterministic fallback when offline or both remote providers fail)
+// AI analysis cascade: Gemini (server-side /api/gemini/*) then Local AI
+// (zero-network deterministic fallback when offline or the server is absent).
 import { buildAnalysisContext, normalizeAnalysis } from './aiContext.js';
-import {
-  analyzeMarket as analyzeWithGroq,
-  assistantTurn as chatWithGroq,
-  isGroqCoolingDown,
-  GroqError,
-} from './groq.js';
 import { analyzeLocalMarket, localAssistantTurn } from './localAi.js';
 
 let geminiCooldownUntil = 0;
@@ -21,7 +13,7 @@ function isRateLimitError(err) {
   if (!err) return false;
   if (err.status === 429) return true;
   const msg = String(err.message || '').toLowerCase();
-  return msg.includes('rate limit') || msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('cooling down');
+  return msg.includes('rate limit') || msg.includes('429') || msg.includes('resource_exhausted');
 }
 
 function isOfflineOrNetworkError(err) {
@@ -31,7 +23,7 @@ function isOfflineOrNetworkError(err) {
   return err.name === 'TypeError' || msg.includes('failed to fetch') || msg.includes('network') || msg.includes('timed out') || msg.includes('offline');
 }
 
-async function analyzeWithGemini({ symbol, info, timeframe, candles, price, setup, signal, fallbackReason }) {
+async function analyzeWithGemini({ symbol, info, timeframe, candles, price, setup, signal }) {
   const context = buildAnalysisContext({ symbol, info, timeframe, candles, price, setup });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
@@ -54,7 +46,7 @@ async function analyzeWithGemini({ symbol, info, timeframe, candles, price, setu
     const insight = normalizeAnalysis(data?.insight, {
       model: data?.model || 'gemini-4-hydrogen',
       source: 'gemini',
-      fallbackReason,
+      fallbackReason: null,
       recommendedPct: setup?.strategy?.distancePct ?? null,
     });
     if (!insight) throw new Error('Gemini returned an unreadable analysis.');
@@ -96,13 +88,12 @@ async function chatWithGemini({ messages, context, signal }) {
 }
 
 export async function analyzeWithFallback({
-  key = '', symbol, info, timeframe, candles, price, setup, signal, force = false,
+  symbol, info, timeframe, candles, price, setup, signal, force = false,
 } = {}) {
   if (!Array.isArray(candles) || candles.length < 25) {
     return { skipped: true, reason: 'warming up' };
   }
 
-  // 1. Offline fast-path -> Local AI immediately
   if (!isOnline()) {
     const insight = analyzeLocalMarket({
       symbol, info, timeframe, candles, price, setup,
@@ -112,103 +103,46 @@ export async function analyzeWithFallback({
   }
 
   let fallbackReason = null;
-
-  // 2. Try Groq primary if key is set and not rate-limited
-  if (key && !isGroqCoolingDown()) {
-    try {
-      const res = await analyzeWithGroq({ key, symbol, info, timeframe, candles, price, setup, signal, force });
-      if (!res.skipped && res.insight) {
-        return { skipped: false, insight: res.insight, provider: 'groq' };
-      }
-      if (res.skipped && !force) {
-        // Throttled locally between closed bars — keep existing insight or use local if none
-        if (res.reason === 'cooling down') {
-          fallbackReason = 'Groq rate-limited';
-        } else {
-          return res;
-        }
-      }
-    } catch (e) {
-      if (isOfflineOrNetworkError(e)) {
-        const insight = analyzeLocalMarket({
-          symbol, info, timeframe, candles, price, setup,
-          fallbackReason: 'Network offline',
-        });
-        if (insight) return { skipped: false, insight, provider: 'local' };
-      }
-      fallbackReason = isRateLimitError(e) ? 'Groq rate-limited' : (e?.message || 'Groq unavailable');
-    }
-  } else if (key && isGroqCoolingDown()) {
-    fallbackReason = 'Groq rate-limited';
-  } else {
-    fallbackReason = 'Gemini fallback active';
-  }
-
-  // 3. Gemini fallback when Groq is rate-limited, unavailable, or no Groq key is set
   if (Date.now() >= geminiCooldownUntil) {
     try {
-      const insight = await analyzeWithGemini({
-        symbol, info, timeframe, candles, price, setup, signal,
-        fallbackReason: key ? fallbackReason : null,
-      });
+      const insight = await analyzeWithGemini({ symbol, info, timeframe, candles, price, setup, signal });
       return { skipped: false, insight, provider: 'gemini' };
     } catch (e) {
+      // `force` only skips the local throttle; the cascade is the same on demand.
       fallbackReason = isOfflineOrNetworkError(e)
         ? 'Offline — Local AI active'
         : isRateLimitError(e)
           ? 'Remote rate-limited — Local AI'
-          : (fallbackReason ? `${fallbackReason} · Local AI` : 'Local AI active');
+          : 'Local AI active';
     }
   } else {
     fallbackReason = 'Remote rate-limited — Local AI';
   }
 
-  // 4. Local AI final deterministic fallback (always succeeds once 25+ bars exist)
   const localInsight = analyzeLocalMarket({
     symbol, info, timeframe, candles, price, setup, fallbackReason,
   });
-  if (localInsight) {
-    return { skipped: false, insight: localInsight, provider: 'local' };
-  }
+  if (localInsight) return { skipped: false, insight: localInsight, provider: 'local' };
   return { skipped: true, reason: 'warming up' };
 }
 
 export async function assistantWithFallback({
-  key = '', messages = [], context = {}, candles = [], setup = null, signal,
+  messages = [], context = {}, candles = [], setup = null, signal,
 } = {}) {
   if (!isOnline()) {
     const reply = localAssistantTurn({ messages, context, candles, setup });
     return { reply, provider: 'local', fallbackReason: 'Device offline' };
   }
 
-  let fallbackReason = null;
-
-  if (key && !isGroqCoolingDown()) {
-    try {
-      const reply = await chatWithGroq({ key, messages, context, signal });
-      return { reply, provider: 'groq', fallbackReason: null };
-    } catch (e) {
-      if (isOfflineOrNetworkError(e)) {
-        const reply = localAssistantTurn({ messages, context, candles, setup });
-        return { reply, provider: 'local', fallbackReason: 'Network offline' };
-      }
-      fallbackReason = isRateLimitError(e)
-        ? 'Groq rate-limited'
-        : (e instanceof GroqError ? e.message : 'Groq unavailable');
-    }
-  } else if (key && isGroqCoolingDown()) {
-    fallbackReason = 'Groq rate-limited';
-  }
-
   if (Date.now() >= geminiCooldownUntil) {
     try {
       const reply = await chatWithGemini({ messages, context, signal });
-      return { reply, provider: 'gemini', fallbackReason };
+      return { reply, provider: 'gemini', fallbackReason: null };
     } catch (e) {
-      fallbackReason = isRateLimitError(e) ? 'Remote rate-limited' : 'Local AI active';
+      // Fall through to the deterministic local assistant.
     }
   }
 
   const reply = localAssistantTurn({ messages, context, candles, setup });
-  return { reply, provider: 'local', fallbackReason: fallbackReason || 'Local AI active' };
+  return { reply, provider: 'local', fallbackReason: 'Local AI active' };
 }

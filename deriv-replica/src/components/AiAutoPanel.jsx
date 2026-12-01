@@ -1,14 +1,14 @@
 import React from 'react';
 
-// Execution gate for AI Auto. Turns a fresh AI read (Groq primary, Gemini
-// rate-limit fallback, or Local AI offline) into a Touch / No Touch order once
-// the trader arms it and every risk check in `aiTrader.js` passes.
+// Execution gate for AI Auto. Turns a fresh AI read (Gemini or Local AI) into a
+// Touch / No Touch order once the trader arms it and every risk check in
+// `aiTrader.js` passes.
 export default function AiAutoPanel({
   enabled, plan, confidence = 72, trades = 0, maxTrades = 3, distance = null,
-  hasKey = false, aiProvider = 'local',
-  onToggle = () => {}, onConfidence = () => {}, onDistance = () => {}, onReset = () => {}, onOpenAi = () => {},
+  aiProvider = 'local',
+  onToggle = () => {}, onConfidence = () => {}, onDistance = () => {}, onReset = () => {},
 }) {
-  const engineName = aiProvider === 'groq' ? 'Groq' : aiProvider === 'gemini' ? 'Gemini fallback' : 'Local AI';
+  const engineName = aiProvider === 'gemini' ? 'Gemini' : 'Local AI';
   const status = !enabled
     ? `Off — arm to auto-trade fresh ${engineName} reads.`
     : (plan?.reason || `Watching via ${engineName}.`);
@@ -40,8 +40,7 @@ export default function AiAutoPanel({
         </div>
       )}
       <div className="ai-auto__hint">
-        <span>Touch / No Touch · 1 contract max · {hasKey ? 'Groq → Gemini → Local' : 'Gemini / Local active'}</span>
-        {!hasKey && <button className="ai-auto__connect" onClick={onOpenAi} type="button">GROQ KEY</button>}
+        <span>Touch / No Touch · 1 contract max · {engineName}</span>
       </div>
     </section>
   );

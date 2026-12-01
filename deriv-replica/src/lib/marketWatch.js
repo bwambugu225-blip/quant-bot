@@ -1,4 +1,4 @@
-// Deterministic desk scanner. Groq reads the selected chart; this scanner keeps
+// Deterministic desk scanner. The AI reads the selected chart; this scanner keeps
 // a cheap price-action watch over the rest of the catalogue so the trader can
 // see where a confirmed or armed setup is forming without spending API calls.
 const STATE_BONUS = { confirmed: 24, armed: 12, late: -8, wait: 0 };

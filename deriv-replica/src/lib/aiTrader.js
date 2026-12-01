@@ -83,7 +83,7 @@ export function aiTouchPlan({
     duration,
     unit,
     confidence,
-    source: insight.source || 'groq',
+    source: insight.source || 'local',
     insightAt: isNum(insight.at) ? +insight.at : null,
   };
 }

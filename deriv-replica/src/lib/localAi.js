@@ -1,6 +1,6 @@
 // Offline-capable Local AI analyst & assistant.
-// Runs deterministically in-browser with zero network calls whenever Groq and
-// Gemini are offline, unreachable, or unconfigured. It reads the same candle
+// Runs deterministically in-browser with zero network calls whenever Gemini is
+// offline, unreachable, or unconfigured. It reads the same candle
 // tape, quantitative indicators, and price-action structure to produce a
 // calibrated market insight and execute natural-language desk commands.
 import { indicatorSnapshot, efficiencyRatio, choppiness, zscore, closes } from './indicators.js';
