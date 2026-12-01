@@ -1,0 +1,8 @@
+{
+  "name": "SYNTH DESK",
+  "description": "Multi-asset trading terminal for Deriv synthetic indices, forex, commodities, indices, and crypto with live charting, price-action strategy, and Groq/Gemini/Local AI fallback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

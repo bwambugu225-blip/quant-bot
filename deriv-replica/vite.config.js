@@ -7,6 +7,6 @@ export default defineConfig({
   base: '/',
   build: { outDir: 'dist', emptyOutDir: true },
   // The dev/preview server is reached through an external host in the sandbox.
-  preview: { allowedHosts: true },
-  server: { allowedHosts: true },
+  preview: { host: '0.0.0.0', port: 3000, allowedHosts: true },
+  server: { host: '0.0.0.0', port: 3000, allowedHosts: true },
 });

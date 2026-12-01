@@ -62,7 +62,9 @@ export function aiTouchPlan({
   const direction = play === 'touch'
     ? (bearish ? 'below' : 'above')
     : (bearish ? 'above' : 'below');
-  const fallbackPct = play === 'no_touch' ? Math.max(+defaultPct || 0.25, 0.5) : (+defaultPct || 0.25);
+  const recPct = isNum(insight.recommendedPct) && +insight.recommendedPct > 0 ? +insight.recommendedPct : null;
+  const basePct = recPct ?? (+defaultPct || 0.25);
+  const fallbackPct = play === 'no_touch' ? Math.max(basePct, 0.5) : basePct;
   const distancePct = isNum(cfg.distancePct) && +cfg.distancePct > 0 ? +cfg.distancePct : fallbackPct;
   const barrier = barrierFromPercent(+price, direction, distancePct, barrierPip);
   if (!isNum(barrier) || +barrier === +price) return { ok: false, state: 'barrier', reason: 'Could not derive a valid barrier' };
@@ -81,6 +83,7 @@ export function aiTouchPlan({
     duration,
     unit,
     confidence,
+    source: insight.source || 'groq',
     insightAt: isNum(insight.at) ? +insight.at : null,
   };
 }

@@ -1,0 +1,19 @@
+{
+  "name": "quant-bot",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "deriv-replica"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=deriv-replica",
+    "build": "npm run build --workspace=deriv-replica",
+    "start": "npm run start --workspace=deriv-replica",
+    "preview": "npm run preview --workspace=deriv-replica",
+    "test": "npm test --workspace=deriv-replica"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "express": "^5.3.0"
+  }
+}

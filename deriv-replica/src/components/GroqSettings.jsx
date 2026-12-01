@@ -2,22 +2,23 @@ import React from 'react';
 import { Modal } from './Modals.jsx';
 import { getGroqKey, GROQ_MODEL } from '../lib/groq.js';
 
-// The key stays in this browser (or comes from VITE_GROQ_API_KEY at build time);
-// it is never written to the repository or sent anywhere except Groq.
+// Groq key stays in this browser (or VITE_GROQ_API_KEY at build time).
+// When Groq is rate-limited or unset, Gemini runs server-side as automatic
+// fallback; when offline, the deterministic Local AI engine takes over.
 export default function GroqSettings({ onClose, onSave }) {
   const [key, setKey] = React.useState(() => getGroqKey());
   const [show, setShow] = React.useState(false);
   const save = () => { onSave(key.trim()); onClose(); };
   return (
-    <Modal title="Groq AI" onClose={onClose} width={520}>
+    <Modal title="AI Engine & Groq Key" onClose={onClose} width={520}>
       <div className="groq-set">
         <p className="groq-set__lede">
-          Groq is the only AI provider in the terminal: the chart read and the trading assistant both
-          use it. Analysis is cached per closed bar and throttled to one call every 20s; chat calls are
-          spaced as well, so the rate limit is not hammered.
+          SYNTH DESK runs a 3-tier AI cascade: <b>Groq</b> is primary when a key is configured;{' '}
+          <b>Gemini</b> takes over automatically on rate limits or when no Groq key is set; and{' '}
+          <b>Local Quant AI</b> keeps chart reads and assistant commands working offline.
         </p>
         <label className="field">
-          <span className="field__lbl">Groq API key</span>
+          <span className="field__lbl">Optional Groq API key</span>
           <div className="field__unit">
             <input
               type={show ? 'text' : 'password'}
@@ -31,7 +32,7 @@ export default function GroqSettings({ onClose, onSave }) {
           </div>
         </label>
         <div className="groq-set__meta">
-          Model <b>{GROQ_MODEL}</b> · stored locally · deploy with <code>VITE_GROQ_API_KEY</code> to prefill.
+          Primary <b>{GROQ_MODEL}</b> · Rate-limit fallback <b>Gemini 4 Hydrogen</b> · Offline <b>Local Quant v2</b>.
         </div>
         <div className="groq-set__actions">
           <button className="btn btn--primary" onClick={save} type="button">Save key</button>

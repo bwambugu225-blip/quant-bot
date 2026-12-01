@@ -2,11 +2,12 @@
 //
 // This is the desk's trade filter, not a forecast. It labels the swing
 // structure, locates the last imbalance (fair-value gap), measures how far price
-// has run from value, and only calls a setup confirmed when a closed candle
-// actually triggers at a pullback. The rules deliberately return "wait" or
-// "late" most of the time: the desk's edge is in refusing the extended entry,
-// not in predicting the next tick.
-import { emaSeries, rsiSeries, atrSeries } from './indicators.js';
+// has run from value, checks ADX/Efficiency/MACD confluence and liquidity
+// sweeps, and only calls a setup confirmed when a closed candle triggers at
+// value or a validated structural level.
+import {
+  emaSeries, rsiSeries, atrSeries, adxSeries, macdSeries, bollingerSeries, efficiencyRatio,
+} from './indicators.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 const lastNum = arr => {
@@ -53,10 +54,7 @@ export function findFVG(candles, dir = null, span = 80) {
   return null;
 }
 
-// Turn confirmed pivots into chart labels. A high above the prior high is a
-// higher high (HH); one below it is a lower high (LH). Lows read the same way
-// but inverted, so together the labels expose the live structure without a
-// repainting line.
+// Turn confirmed pivots into chart labels.
 export function labelSwings(highs, lows) {
   const marks = highs.map((h, i) => {
     const prev = highs[i - 1];
@@ -79,24 +77,45 @@ function candleShape(c) {
 export function analyzePriceAction(candles, opts = {}) {
   const pip = opts.pip ?? 2;
   const empty = {
-    state: 'wait', bias: null, structure: 'unknown', phase: 'unknown', quality: 0,
+    state: 'wait', bias: null, structure: 'unknown', phase: 'unknown', regime: 'quiet', quality: 0,
     reason: 'Warming up — waiting for enough closed bars.', confirmations: [],
     extension: 0, atr: null, ema20: null, ema50: null, rsi: null,
-    swingHigh: null, swingLow: null, swings: [], zone: null, fvg: null, entry: null, stop: null, target: null,
+    adx: null, efficiency: null, macdHist: null, bbSqueeze: false, sweep: null,
+    swingHigh: null, swingLow: null, supportLevel: null, resistanceLevel: null,
+    swings: [], zone: null, fvg: null, entry: null, stop: null, target: null,
     bos: null, choch: null, atSupport: false, atResistance: false,
+    strategy: { side: 'wait', direction: null, distancePct: null, reason: 'Warming up.' },
   };
   if (!Array.isArray(candles) || candles.length < (opts.minBars ?? 45)) return empty;
 
   const n = candles.length;
   const closes = candles.map(c => c.close);
   const px = closes[n - 1];
-  const e20 = lastNum(emaSeries(closes, 20));
-  const e50 = lastNum(emaSeries(closes, 50));
+  const e20S = emaSeries(closes, 20);
+  const e50S = emaSeries(closes, 50);
+  const e20 = lastNum(e20S);
+  const e50 = lastNum(e50S);
+  const e20Prev = e20S[n - 4] ?? e20;
   const atr = lastNum(atrSeries(candles, 14)) || px * 0.001;
   const rsiS = rsiSeries(closes, 14);
   const rsi = lastNum(rsiS);
   const rsiPrev = rsiS[n - 2] ?? rsi;
   if (!isNum(px) || !isNum(e20) || !isNum(e50) || !isNum(atr) || atr <= 0) return empty;
+
+  const adxData = adxSeries(candles, 14);
+  const adxVal = lastNum(adxData?.adx || []);
+  const pdiVal = lastNum(adxData?.pdi || []);
+  const mdiVal = lastNum(adxData?.mdi || []);
+  const efficiencyVal = efficiencyRatio(candles, 20);
+  const macdData = macdSeries(closes, 12, 26, 9);
+  const macdHist = lastNum(macdData?.hist || []);
+  const macdHistPrev = macdData?.hist?.[n - 2] ?? macdHist;
+  const bbData = bollingerSeries(closes, 20, 2);
+  const bbUp = lastNum(bbData?.upper || []);
+  const bbLo = lastNum(bbData?.lower || []);
+  const bbMid = lastNum(bbData?.mid || []);
+  const bbWidth = isNum(bbUp) && isNum(bbLo) && isNum(bbMid) && bbMid > 0 ? (bbUp - bbLo) / bbMid : null;
+  const bbSqueeze = isNum(bbWidth) && px > 0 ? bbWidth < (atr / px) * 3.2 : false;
 
   const { highs, lows } = findSwings(candles, 3, 180);
   const sh = highs.length ? highs[highs.length - 1] : null;
@@ -114,8 +133,6 @@ export function analyzePriceAction(candles, opts = {}) {
   const bosDown = sl ? px < sl.price : false;
   const bos = bosUp ? { dir: 'up', level: sh.price, bars: n - 1 - sh.i, at: n - 1 }
     : bosDown ? { dir: 'down', level: sl.price, bars: n - 1 - sl.i, at: n - 1 } : null;
-  // A change of character is the first close through the swing that opposed the
-  // prior leg. It is a warning, not an entry.
   const choch = structure === 'down' && bosUp ? { dir: 'up', level: sh.price, at: n - 1 }
     : structure === 'up' && bosDown ? { dir: 'down', level: sl.price, at: n - 1 } : null;
 
@@ -144,14 +161,29 @@ export function analyzePriceAction(candles, opts = {}) {
   const vol = candles.slice(-21, -1).reduce((s, k) => s + (k.volume ?? k.ticks ?? 0), 0) / 20;
   const volUp = vol > 0 && (c.volume ?? c.ticks ?? 0) > vol * 1.15;
 
+  // Liquidity sweep / spring & upthrust detection
+  const bullSweep = sl && c.low < sl.price && c.close > sl.price && shape.lower > shape.body * 0.8;
+  const bearSweep = sh && c.high > sh.price && c.close < sh.price && shape.upper > shape.body * 0.8;
+  const sweep = bullSweep ? 'bull_sweep' : bearSweep ? 'bear_sweep' : null;
+
+  const macdBull = isNum(macdHist) && isNum(macdHistPrev) && (macdHist > macdHistPrev || macdHist > 0);
+  const macdBear = isNum(macdHist) && isNum(macdHistPrev) && (macdHist < macdHistPrev || macdHist < 0);
+  const emaSlopeUp = isNum(e20Prev) && e20 > e20Prev;
+  const emaSlopeDown = isNum(e20Prev) && e20 < e20Prev;
+  const adxTrend = isNum(adxVal) && adxVal >= 20;
+  const lowEfficiency = isNum(efficiencyVal) && efficiencyVal < 0.22;
+
   const conf = [];
   if (bullEngulf) conf.push('bullish engulfing');
   if (bearEngulf) conf.push('bearish engulfing');
   if (bullPin) conf.push('rejection wick');
   if (bearPin) conf.push('rejection wick');
+  if (bullSweep) conf.push('liquidity sweep low');
+  if (bearSweep) conf.push('liquidity sweep high');
   if (closeBackAbove) conf.push('closed back above value');
   if (closeBackBelow) conf.push('closed back below value');
   if (rsiTurnUp || rsiTurnDown) conf.push('momentum turning');
+  if (adxTrend) conf.push(`ADX ${adxVal.toFixed(0)}`);
   if (bos) conf.push(`break of structure ${bos.dir === 'up' ? 'up' : 'down'}`);
 
   let state = 'wait';
@@ -166,6 +198,9 @@ export function analyzePriceAction(candles, opts = {}) {
   const atResistance = rangeWidth > 0 && (rangeHi - px) <= atr * 0.5;
   const atSupport = rangeWidth > 0 && (px - rangeLo) <= atr * 0.5;
 
+  const supportLevel = lows.filter(l => l.price <= px).slice(-1)[0]?.price ?? rangeLo;
+  const resistanceLevel = highs.filter(h => h.price >= px).slice(-1)[0]?.price ?? rangeHi;
+
   if (structure === 'up') {
     bias = 'up';
     const tooExtended = extAbs > 2.2 || rsi > 78 || (bos && bos.dir === 'up' && extAbs > 1.6 && !nearValue);
@@ -173,9 +208,9 @@ export function analyzePriceAction(candles, opts = {}) {
     if (tooExtended || exhaustion) {
       state = 'late';
       reason = `Extended ${extAbs.toFixed(1)} ATR above EMA20 — do not chase; wait for a pullback.`;
-    } else if (nearValue && (bullEngulf || bullPin || closeBackAbove || (c.close > c.open && rsiTurnUp)) && c.close > e20) {
+    } else if (nearValue && (bullEngulf || bullPin || bullSweep || closeBackAbove || (c.close > c.open && rsiTurnUp)) && c.close > e20) {
       state = 'confirmed';
-      reason = `${bullEngulf ? 'Bullish engulfing' : bullPin ? 'Rejection wick' : closeBackAbove ? 'Close back above value' : 'Bullish trigger'} at a pullback — long while above ${Math.min(c.low, e20 - atr * 0.2).toFixed(pip)}.`;
+      reason = `${bullSweep ? 'Liquidity sweep' : bullEngulf ? 'Bullish engulfing' : bullPin ? 'Rejection wick' : closeBackAbove ? 'Close back above value' : 'Bullish trigger'} at a pullback — long while above ${Math.min(c.low, e20 - atr * 0.2).toFixed(pip)}.`;
     } else if (nearValue) {
       state = 'armed';
       reason = `Pullback into demand — wait for a bullish close back above ${e20.toFixed(pip)}.`;
@@ -191,9 +226,9 @@ export function analyzePriceAction(candles, opts = {}) {
     if (tooExtended || exhaustion) {
       state = 'late';
       reason = `Extended ${extAbs.toFixed(1)} ATR below EMA20 — do not chase; wait for a pullback.`;
-    } else if (nearValue && (bearEngulf || bearPin || closeBackBelow || (c.close < c.open && rsiTurnDown)) && c.close < e20) {
+    } else if (nearValue && (bearEngulf || bearPin || bearSweep || closeBackBelow || (c.close < c.open && rsiTurnDown)) && c.close < e20) {
       state = 'confirmed';
-      reason = `${bearEngulf ? 'Bearish engulfing' : bearPin ? 'Rejection wick' : closeBackBelow ? 'Close back below value' : 'Bearish trigger'} at a pullback — short while below ${Math.max(c.high, e20 + atr * 0.2).toFixed(pip)}.`;
+      reason = `${bearSweep ? 'Liquidity sweep' : bearEngulf ? 'Bearish engulfing' : bearPin ? 'Rejection wick' : closeBackBelow ? 'Close back below value' : 'Bearish trigger'} at a pullback — short while below ${Math.max(c.high, e20 + atr * 0.2).toFixed(pip)}.`;
     } else if (nearValue) {
       state = 'armed';
       reason = `Pullback into supply — wait for a bearish close back below ${e20.toFixed(pip)}.`;
@@ -203,11 +238,11 @@ export function analyzePriceAction(candles, opts = {}) {
     }
   } else {
     bias = null;
-    if (atSupport && (bullEngulf || bullPin) && rsi < 45) {
+    if ((atSupport || bullSweep) && (bullEngulf || bullPin || bullSweep) && rsi < 48) {
       state = 'confirmed'; bias = 'up';
       reason = `Range support rejection — long while above ${rangeLo.toFixed(pip)}.`;
       zone = { lo: rangeLo, hi: rangeLo + atr * 0.5, kind: 'demand' };
-    } else if (atResistance && (bearEngulf || bearPin) && rsi > 55) {
+    } else if ((atResistance || bearSweep) && (bearEngulf || bearPin || bearSweep) && rsi > 52) {
       state = 'confirmed'; bias = 'down';
       reason = `Range resistance rejection — short while below ${rangeHi.toFixed(pip)}.`;
       zone = { lo: rangeHi - atr * 0.5, hi: rangeHi, kind: 'supply' };
@@ -230,6 +265,14 @@ export function analyzePriceAction(candles, opts = {}) {
     reason = 'Trigger candle is more than 2.2 ATR — wait for the next pullback, do not chase.';
   }
 
+  const regime = shape.range > atr * 2.2 || extAbs > 2.2
+    ? 'volatile'
+    : structure === 'range' || (isNum(adxVal) && adxVal < 18 && lowEfficiency)
+      ? 'ranging'
+      : (structure === 'up' || structure === 'down') && (adxTrend || (isNum(efficiencyVal) && efficiencyVal >= 0.28))
+        ? 'trending'
+        : 'quiet';
+
   const risk = Math.max(atr * 0.9, Math.abs(px - (bias === 'up' ? c.low : c.high)) || atr);
   const entry = px;
   const active = state === 'confirmed';
@@ -251,18 +294,65 @@ export function analyzePriceAction(candles, opts = {}) {
     if (bos && bos.dir === bias) quality += 8;
     if (bullEngulf || bearEngulf) quality += 8;
     if (bullPin || bearPin) quality += 5;
+    if (bullSweep || bearSweep) quality += 7;
     if (volUp) quality += 5;
     if (nearValue) quality += 4;
+    if (adxTrend) quality += 5;
+    if ((bias === 'up' && macdBull && emaSlopeUp) || (bias === 'down' && macdBear && emaSlopeDown)) quality += 5;
+    if (isNum(efficiencyVal) && efficiencyVal >= 0.3) quality += 4;
     if (isNum(rsi) && ((bias === 'up' && rsi >= 40 && rsi <= 72) || (bias === 'down' && rsi >= 28 && rsi <= 60))) quality += 5;
+    if (isNum(adxVal) && adxVal < 15 && structure !== 'range') quality -= 8;
     if (state === 'confirmed' && extAbs > 1.4) quality -= 10;
+  } else if (state === 'armed') {
+    if (adxTrend) quality += 5;
+    if (bullSweep || bearSweep) quality += 6;
+    if (bbSqueeze) quality += 4;
   }
   quality = clamp(Math.round(quality), 0, 96);
 
+  // ATR-calibrated strategy recommendation for Touch / No Touch
+  const atrPct = px > 0 ? (atr / px) * 100 : 0.25;
+  let strategy = { side: 'wait', direction: null, distancePct: null, reason: 'No high-probability barrier edge yet.' };
+  if (state === 'confirmed' && bias) {
+    const dirSide = bias === 'up' ? 'above' : 'below';
+    if (regime === 'ranging' || structure === 'range') {
+      const noTouchDir = bias === 'up' ? 'below' : 'above';
+      const dist = +clamp(Math.max(atrPct * 1.4, 0.5), 0.5, 2.0).toFixed(2);
+      strategy = {
+        side: 'no_touch',
+        direction: noTouchDir,
+        distancePct: dist,
+        reason: `Range rejection — No Touch ${noTouchDir} defended swing (${dist}%).`,
+      };
+    } else {
+      const dist = +clamp(atrPct * 0.9, 0.15, 1.25).toFixed(2);
+      strategy = {
+        side: 'touch',
+        direction: dirSide,
+        distancePct: dist,
+        reason: `Confirmed ${bias === 'up' ? 'bullish' : 'bearish'} pullback — Touch ${dirSide} (${dist}%).`,
+      };
+    }
+  } else if (state === 'late' && (bearPin || bullPin || extAbs > 2.4)) {
+    const fadeDir = ext > 0 ? 'above' : 'below';
+    const dist = +clamp(Math.max(atrPct * 1.6, 0.55), 0.55, 2.2).toFixed(2);
+    strategy = {
+      side: 'no_touch',
+      direction: fadeDir,
+      distancePct: dist,
+      reason: `Overextended ${extAbs.toFixed(1)} ATR — No Touch ${fadeDir} exhaustion extreme.`,
+    };
+  }
+
   return {
     state, bias, structure, phase: nearValue ? 'pullback' : extAbs > 1.5 ? 'extended' : 'trend',
-    quality, reason, confirmations: conf, extension: +ext.toFixed(2), atr, ema20: e20, ema50: e50, rsi,
-    swingHigh: sh?.price ?? null, swingLow: sl?.price ?? null, swings: labelSwings(highs, lows),
+    regime, quality, reason, confirmations: conf, extension: +ext.toFixed(2), atr, ema20: e20, ema50: e50, rsi,
+    adx: adxVal, pdi: pdiVal, mdi: mdiVal, efficiency: efficiencyVal, macdHist, bbSqueeze, sweep,
+    swingHigh: sh?.price ?? null, swingLow: sl?.price ?? null,
+    supportLevel, resistanceLevel,
+    swings: labelSwings(highs, lows),
     zone, fvg, entry, stop, target, bos, choch, atSupport, atResistance,
+    strategy,
     price: px,
   };
 }

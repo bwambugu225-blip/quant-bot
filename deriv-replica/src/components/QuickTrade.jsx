@@ -16,7 +16,7 @@ export default function QuickTrade({
   duration: durationProp = null, unit: unitProp = null, onDurationChange = () => {},
   aiAuto = null, aiPlan = null, aiTrades = 0,
   onAiAutoToggle = () => {}, onAiConfidence = () => {}, onAiDistance = () => {}, onAiReset = () => {},
-  hasGroqKey = false, onOpenAi = () => {},
+  hasGroqKey = false, aiProvider = 'local', onOpenAi = () => {},
 }) {
   const pip = decimalsFor(symbol);
   const availableModes = modesFor(symbol);
@@ -110,6 +110,7 @@ export default function QuickTrade({
         trades={aiTrades}
         maxTrades={aiAuto?.maxTrades ?? 3}
         hasKey={hasGroqKey}
+        aiProvider={aiProvider}
         onToggle={onAiAutoToggle}
         onConfidence={onAiConfidence}
         onDistance={onAiDistance}

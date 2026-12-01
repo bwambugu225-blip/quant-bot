@@ -29,7 +29,7 @@ export default function TradePanel({
   positionBox = null, onClearPositionBox = () => {},
   aiAuto = null, aiPlan = null, aiTrades = 0,
   onAiAutoToggle = () => {}, onAiConfidence = () => {}, onAiDistance = () => {}, onAiReset = () => {},
-  hasGroqKey = false, onOpenAi = () => {},
+  hasGroqKey = false, aiProvider = 'local', setup = null, onOpenAi = () => {},
 }) {
   const pip = decimalsFor(symbol);
   const barrierPip = barrierDecimals(symbol);
@@ -223,12 +223,34 @@ export default function TradePanel({
         trades={aiTrades}
         maxTrades={aiAuto?.maxTrades ?? 3}
         hasKey={hasGroqKey}
+        aiProvider={aiProvider}
         onToggle={onAiAutoToggle}
         onConfidence={onAiConfidence}
         onDistance={onAiDistance}
         onReset={onAiReset}
         onOpenAi={onOpenAi}
       />
+
+      {setup && setup.strategy && setup.strategy.side !== 'wait' && activeMode === 'touch' && (
+        <div className={`strat-pill is-${setup.bias === 'up' ? 'up' : 'down'}`}>
+          <div className="strat-pill__head">
+            <span>STRATEGY · {String(setup.regime || '').toUpperCase()}</span>
+            <b>{setup.quality}%</b>
+          </div>
+          <div className="strat-pill__body">
+            <span>{setup.strategy.reason}</span>
+            {Number.isFinite(price) && setup.strategy.distancePct && (
+              <button
+                type="button"
+                className="strat-pill__btn"
+                onClick={() => applyDistance(setup.strategy.distancePct, setup.strategy.direction)}
+              >
+                Apply {setup.strategy.distancePct}%
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {positionBox && (() => {
         const long = positionBox.side === 'long';

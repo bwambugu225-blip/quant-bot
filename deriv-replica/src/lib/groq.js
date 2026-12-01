@@ -40,6 +40,8 @@ export function setGroqKey(key) {
 }
 
 export function hasGroqKey() { return !!getGroqKey(); }
+export function groqCooldownRemainingMs() { return Math.max(0, cooldownUntil - Date.now()); }
+export function isGroqCoolingDown() { return Date.now() < cooldownUntil; }
 
 function retryAfterMs(res) {
   const raw = res.headers.get('retry-after');

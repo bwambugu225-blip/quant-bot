@@ -1,23 +1,23 @@
 import React from 'react';
 
-// Small execution gate for the Groq read. It never decides the direction on its
-// own; it only turns a fresh model read into a Touch / No Touch order when the
-// trader has armed it and every risk check in `aiTrader.js` passes.
+// Execution gate for AI Auto. Turns a fresh AI read (Groq primary, Gemini
+// rate-limit fallback, or Local AI offline) into a Touch / No Touch order once
+// the trader arms it and every risk check in `aiTrader.js` passes.
 export default function AiAutoPanel({
   enabled, plan, confidence = 72, trades = 0, maxTrades = 3, distance = null,
-  hasKey = false, onToggle = () => {}, onConfidence = () => {}, onDistance = () => {}, onReset = () => {}, onOpenAi = () => {},
+  hasKey = false, aiProvider = 'local',
+  onToggle = () => {}, onConfidence = () => {}, onDistance = () => {}, onReset = () => {}, onOpenAi = () => {},
 }) {
-  const status = !hasKey
-    ? 'Connect Groq to arm AI auto.'
-    : !enabled
-      ? 'Off — arm it to let Groq trade a fresh read.'
-      : (plan?.reason || 'Watching the selected chart.');
-  const armed = enabled && hasKey;
+  const engineName = aiProvider === 'groq' ? 'Groq' : aiProvider === 'gemini' ? 'Gemini fallback' : 'Local AI';
+  const status = !enabled
+    ? `Off — arm to auto-trade fresh ${engineName} reads.`
+    : (plan?.reason || `Watching via ${engineName}.`);
   return (
-    <section className={`ai-auto${armed ? ' is-on' : ''}`}>
+    <section className={`ai-auto${enabled ? ' is-on' : ''}`}>
       <div className="ai-auto__head">
         <span className="ai-auto__tag">AI AUTO</span>
-        <span className={`ai-auto__state${plan?.ok ? ' is-armed' : ''}`}>{armed ? (plan?.ok ? 'READY' : 'WATCHING') : 'OFF'}</span>
+        <span className={`ai-auto__state${plan?.ok ? ' is-armed' : ''}`}>{enabled ? (plan?.ok ? 'READY' : 'WATCHING') : 'OFF'}</span>
+        <span className="ai-auto__engine">{engineName}</span>
         <button className={`ai-auto__toggle${enabled ? ' is-on' : ''}`} onClick={onToggle} type="button">
           {enabled ? 'DISARM' : 'ARM'}
         </button>
@@ -40,8 +40,8 @@ export default function AiAutoPanel({
         </div>
       )}
       <div className="ai-auto__hint">
-        {hasKey ? 'Touch / No Touch only · one contract at a time · confidence-gated' : 'No key set'}
-        {!hasKey && <button className="ai-auto__connect" onClick={onOpenAi} type="button">CONNECT</button>}
+        <span>Touch / No Touch · 1 contract max · {hasKey ? 'Groq → Gemini → Local' : 'Gemini / Local active'}</span>
+        {!hasKey && <button className="ai-auto__connect" onClick={onOpenAi} type="button">GROQ KEY</button>}
       </div>
     </section>
   );

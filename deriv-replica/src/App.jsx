@@ -17,7 +17,8 @@ import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
 import { studyKey, defaultStudy } from './lib/studies.js';
 import { analyzePriceAction } from './lib/priceAction.js';
 import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money, venueMin } from './lib/format.js';
-import { getGroqKey, setGroqKey, analyzeMarket } from './lib/groq.js';
+import { getGroqKey, setGroqKey } from './lib/groq.js';
+import { analyzeWithFallback } from './lib/aiEngine.js';
 import { AI_AUTO_DEFAULTS, aiTouchPlan, normalizeAiAuto } from './lib/aiTrader.js';
 import { rankSetups } from './lib/marketWatch.js';
 
@@ -87,7 +88,15 @@ export default function App() {
   const [groqKey, setGroqKeyState] = React.useState(() => getGroqKey());
   const [aiSettings, setAiSettings] = React.useState(false);
   const [chatOpen, setChatOpen] = React.useState(false);
-  const [ai, setAi] = React.useState({ status: groqKey ? 'idle' : 'off', insight: null, error: null, at: null });
+  const [mobileTab, setMobileTab] = React.useState('chart'); // chart | trade | markets | ai
+  const [isOnline, setIsOnline] = React.useState(() => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true));
+  const [ai, setAi] = React.useState({
+    status: 'idle',
+    insight: null,
+    error: null,
+    at: null,
+    provider: groqKey ? 'groq' : 'gemini',
+  });
 
   const symbol = state?.selectedSymbol || 'R_75';
   const info = symbolInfo(symbol);
@@ -109,8 +118,18 @@ export default function App() {
     try { localStorage.setItem(AI_AUTO_KEY, JSON.stringify({ ...aiAuto, enabled: false })); } catch (e) { /* storage may be blocked */ }
   }, [aiAuto]);
   React.useEffect(() => {
-    if (!groqKey && aiAuto.enabled) setAiAuto(prev => ({ ...prev, enabled: false }));
-  }, [groqKey, aiAuto.enabled]);
+    const onNet = () => {
+      const online = navigator.onLine !== false;
+      setIsOnline(online);
+      aiSigRef.current = '';
+    };
+    window.addEventListener('online', onNet);
+    window.addEventListener('offline', onNet);
+    return () => {
+      window.removeEventListener('online', onNet);
+      window.removeEventListener('offline', onNet);
+    };
+  }, []);
 
   // A barrier belongs to the market it was placed against.
   React.useEffect(() => { setBarrier(null); setBarrierLocked(false); setPickBarrier(false); }, [symbol]);
@@ -172,51 +191,75 @@ export default function App() {
   React.useEffect(() => {
     aiSigRef.current = '';
     aiReqRef.current += 1;
-    setAi(prev => ({ ...prev, status: groqKey ? 'idle' : 'off', insight: null, error: null, at: null }));
-  }, [symbol, tf, barSource, tickSize, groqKey]);
+    setAi(prev => ({
+      ...prev,
+      status: 'idle',
+      insight: null,
+      error: null,
+      at: null,
+      provider: !isOnline ? 'local' : groqKey ? 'groq' : 'gemini',
+    }));
+  }, [symbol, tf, barSource, tickSize, groqKey, isOnline]);
 
   React.useEffect(() => {
-    if (!groqKey) { setAi({ status: 'off', insight: null, error: null, at: null }); return undefined; }
-    if (lastEpoch == null || candles.length < 30) return undefined;
-    const sig = `${symbol}|${tf}|${barSource}|${tickSize}|${lastEpoch}`;
+    if (lastEpoch == null || candles.length < 25) return undefined;
+    const sig = `${symbol}|${tf}|${barSource}|${tickSize}|${lastEpoch}|${isOnline ? '1' : '0'}`;
     if (aiSigRef.current === sig) return undefined;
+    const delay = isOnline ? 1400 : 250;
     const timer = setTimeout(async () => {
       aiSigRef.current = sig;
       const reqId = ++aiReqRef.current;
       setAi(prev => ({ ...prev, status: 'loading', error: null }));
       try {
-        const res = await analyzeMarket({
+        const res = await analyzeWithFallback({
           key: groqKey, symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
           candles, price, setup,
         });
         if (reqId !== aiReqRef.current) return;
-        if (res.skipped) setAi(prev => ({ ...prev, status: prev.insight ? 'ok' : prev.status === 'error' ? 'error' : 'idle' }));
-        else setAi({ status: 'ok', insight: res.insight, error: null, at: res.insight.at });
+        if (res.skipped) {
+          setAi(prev => ({ ...prev, status: prev.insight ? 'ok' : prev.status === 'error' ? 'error' : 'idle' }));
+        } else {
+          setAi({
+            status: 'ok',
+            insight: res.insight,
+            error: null,
+            at: res.insight.at,
+            provider: res.provider || res.insight.source || 'local',
+          });
+        }
       } catch (e) {
         if (reqId !== aiReqRef.current) return;
-        setAi(prev => ({ ...prev, status: 'error', error: e.message || 'Groq request failed.' }));
+        setAi(prev => ({ ...prev, status: 'error', error: e.message || 'AI read failed.' }));
       }
-    }, 1600);
+    }, delay);
     return () => clearTimeout(timer);
     // setup is intentionally read at request time; only a new closed bar schedules a call.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groqKey, symbol, tf, barSource, tickSize, lastEpoch]);
+  }, [groqKey, symbol, tf, barSource, tickSize, lastEpoch, isOnline]);
 
   const refreshAi = async () => {
-    if (!groqKey) { setAiSettings(true); return; }
     const reqId = ++aiReqRef.current;
     setAi(prev => ({ ...prev, status: 'loading', error: null }));
     try {
-      const res = await analyzeMarket({
+      const res = await analyzeWithFallback({
         key: groqKey, symbol, info, timeframe: barSource === 'time' ? tf : `${barSource}:${tickSize}`,
         candles, price, setup, force: true,
       });
       if (reqId !== aiReqRef.current) return;
-      if (res.skipped) setAi(prev => ({ ...prev, status: prev.insight ? 'ok' : prev.status === 'error' ? 'error' : 'idle' }));
-      else setAi({ status: 'ok', insight: res.insight, error: null, at: res.insight.at });
+      if (res.skipped) {
+        setAi(prev => ({ ...prev, status: prev.insight ? 'ok' : prev.status === 'error' ? 'error' : 'idle' }));
+      } else {
+        setAi({
+          status: 'ok',
+          insight: res.insight,
+          error: null,
+          at: res.insight.at,
+          provider: res.provider || res.insight.source || 'local',
+        });
+      }
     } catch (e) {
       if (reqId !== aiReqRef.current) return;
-      setAi(prev => ({ ...prev, status: 'error', error: e.message || 'Groq request failed.' }));
+      setAi(prev => ({ ...prev, status: 'error', error: e.message || 'AI read failed.' }));
     }
   };
 
@@ -272,14 +315,13 @@ export default function App() {
     const dir = play === 'no_touch'
       ? (bearish ? 'above' : 'below')
       : (bearish ? 'below' : 'above');
-    const pct = insight.bias === 'neutral' ? 1 : defaultTouchPct(symbol);
+    const pct = insight.recommendedPct || (insight.bias === 'neutral' ? 1 : defaultTouchPct(symbol));
     lockBarrier(barrierFromPercent(price, dir, pct, barrierPip));
     setPickBarrier(false);
   };
 
   const toggleAiAuto = () => {
     if (aiAuto.enabled) { setAiAuto(prev => ({ ...prev, enabled: false })); return; }
-    if (!groqKey) { setAiSettings(true); return; }
     if (!state?.loggedIn) { terminal.toast('Log in to arm AI auto', 'w'); return; }
     if (!modesFor(symbol).includes('touch')) { terminal.toast('AI auto needs a Touch / No Touch market', 'w'); return; }
     if (tradeMode !== 'touch') setTradeMode('touch');
@@ -383,7 +425,6 @@ export default function App() {
         case 'set_ai_auto': {
           const enabled = !!args.enabled;
           if (enabled) {
-            if (!groqKey) return fail('Add a Groq API key first.');
             if (!state?.loggedIn) return fail('Log in first.');
             if (!modesFor(activeSym).includes('touch')) return fail('AI auto needs a Touch / No Touch market.');
             if (tradeMode !== 'touch') setTradeMode('touch');
@@ -455,7 +496,7 @@ export default function App() {
           return done('Full-screen chart toggled.');
         case 'analyze_chart':
           await refreshAi();
-          return done('Groq chart analysis requested.');
+          return done('Chart analysis refreshed.');
         default:
           return fail(`Unknown action ${name}.`);
       }
@@ -465,10 +506,18 @@ export default function App() {
   };
 
   const marketLive = !!health?.connected && (health?.age == null || health.age < 5000);
-  const feedState = marketLive ? 'LIVE' : health?.connected ? 'FEED' : 'LINKING';
+  const feedState = !isOnline ? 'OFFLINE' : marketLive ? 'LIVE' : health?.connected ? 'FEED' : 'LINKING';
+  const aiProvider = ai.provider || (isOnline ? (groqKey ? 'groq' : 'gemini') : 'local');
+  const aiTag = aiProvider === 'groq' ? 'GROQ' : aiProvider === 'gemini' ? 'GEMINI' : 'LOCAL AI';
+
+  const selectMobileTab = tab => {
+    setMobileTab(tab);
+    if (tab === 'markets') setWatchOpen(true);
+    if (tab === 'ai') setChatOpen(true);
+  };
 
   return (
-    <div className={`app${chartFull ? ' app--fullchart' : ''}`}>
+    <div className={`app${chartFull ? ' app--fullchart' : ''} mtab-${mobileTab}`}>
       <header className="topbar">
         <div className="brand">
           <span className="brand__mark">S</span>
@@ -476,7 +525,7 @@ export default function App() {
           <span className="brand__sub">DERIV MULTI-ASSET</span>
         </div>
 
-        <button className={`topbtn${watchOpen ? ' is-on' : ''}`} onClick={() => setWatchOpen(v => !v)} type="button" title="Toggle markets">
+        <button className={`topbtn topbtn--markets${watchOpen ? ' is-on' : ''}`} onClick={() => setWatchOpen(v => !v)} type="button" title="Toggle markets">
           <span className="topbtn__grid" aria-hidden="true"><i /><i /><i /><i /></span>
           Markets
           <span className="topbtn__count">{SYMBOLS.length}</span>
@@ -485,7 +534,7 @@ export default function App() {
         <div className="topbar__spacer" />
 
         <div className="feed">
-          <span className={`dot ${marketLive ? 'is-live is-pulse' : health?.connected ? 'is-warn' : ''}`} />
+          <span className={`dot ${!isOnline ? 'is-err' : marketLive ? 'is-live is-pulse' : health?.connected ? 'is-warn' : ''}`} />
           <span className="feed__state">{feedState}</span>
           <span className="feed__meta">{health?.ticks ?? 0} ticks</span>
           {health?.rate != null && <span className="feed__meta">{health.rate.toFixed(1)} t/s</span>}
@@ -496,10 +545,10 @@ export default function App() {
             <button key={c} className={`curs__btn${displayCurrency === c ? ' is-on' : ''}`} onClick={() => setDisplayCurrency(c)} type="button">{c}</button>
           ))}
         </div>
-        <button className={`topbtn topbtn--ai${groqKey ? ' is-on' : ''}`} onClick={() => setAiSettings(true)} type="button" title="Groq AI settings">
-          GROQ<span className={`topbtn__dot${groqKey ? ' is-on' : ''}`} />
+        <button className={`topbtn topbtn--ai${aiProvider !== 'local' ? ' is-on' : ''}`} onClick={() => setAiSettings(true)} type="button" title="AI engine & optional Groq key">
+          {aiTag}<span className={`topbtn__dot${aiProvider === 'groq' ? ' is-on' : aiProvider === 'gemini' ? ' is-fb' : ''}`} />
         </button>
-        <button className="topbtn topbtn--quiet" onClick={() => setLogOpen(true)} type="button">Log</button>
+        <button className="topbtn topbtn--quiet topbtn--log" onClick={() => setLogOpen(true)} type="button">Log</button>
         {state?.loggedIn ? (
           <div className="acct">
             <span className="acct__bal" title={`Account ${state.currency}`}>{money(state.balance, state.currency, displayCurrency)}</span>
@@ -518,21 +567,33 @@ export default function App() {
       </header>
 
       <div className={`body${watchOpen ? '' : ' watch-closed'}`}>
-        {watchOpen && (
+        {(watchOpen || mobileTab === 'markets') && (
           <Watchlist
             store={terminal.store}
             tick={tick}
             selected={symbol}
             aiWatch={aiWatch}
-            onSelect={s => { terminal.setSymbol(s); if (window.innerWidth <= 1080) setWatchOpen(false); }}
-            onCollapse={() => setWatchOpen(false)}
+            onSelect={s => {
+              terminal.setSymbol(s);
+              if (window.innerWidth <= 1080) setWatchOpen(false);
+              if (window.innerWidth <= 900) setMobileTab('chart');
+            }}
+            onCollapse={() => { setWatchOpen(false); if (mobileTab === 'markets') setMobileTab('chart'); }}
           />
         )}
 
         <div className="main">
           <div className="workspace">
             <div className="ctool">
-              <button className="symblock" onClick={() => setWatchOpen(v => !v)} type="button" title="Toggle markets">
+              <button
+                className="symblock"
+                onClick={() => {
+                  if (window.innerWidth <= 900) setMobileTab('markets');
+                  else setWatchOpen(v => !v);
+                }}
+                type="button"
+                title="Toggle markets"
+              >
                 <div className="symblock__name">{info.name}</div>
                 <div className="symblock__row">
                   <span className={`symblock__price ${up ? 'is-up' : 'is-down'}`}>{price != null ? price.toFixed(dp) : '—'}</span>
@@ -666,6 +727,7 @@ export default function App() {
                 onAiDistance={v => setAiAuto(prev => ({ ...prev, distancePct: Number.isFinite(+v) && +v > 0 ? +v : null }))}
                 onAiReset={resetAiAuto}
                 hasGroqKey={!!groqKey}
+                aiProvider={aiProvider}
                 onOpenAi={() => setAiSettings(true)}
                 onExit={() => setChartFull(false)}
               />
@@ -718,6 +780,8 @@ export default function App() {
                 onAiDistance={v => setAiAuto(prev => ({ ...prev, distancePct: Number.isFinite(+v) && +v > 0 ? +v : null }))}
                 onAiReset={resetAiAuto}
                 hasGroqKey={!!groqKey}
+                aiProvider={aiProvider}
+                setup={setup}
                 onOpenAi={() => setAiSettings(true)}
                 positionBox={latestBox}
                 onClearPositionBox={() => setDrawingsBySym(p => ({ ...p, [symbol]: (p[symbol] || []).filter(d => d.kind !== 'position') }))}
@@ -734,6 +798,25 @@ export default function App() {
 
       <StatusBar state={state} health={health} symbol={symbol} displayCurrency={displayCurrency} />
 
+      <nav className="mobile-nav" aria-label="Mobile workspace navigation">
+        <button type="button" className={mobileTab === 'chart' ? 'is-active' : ''} onClick={() => selectMobileTab('chart')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
+          <span>Chart</span>
+        </button>
+        <button type="button" className={mobileTab === 'trade' ? 'is-active' : ''} onClick={() => selectMobileTab('trade')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10h10M7 14h6"/></svg>
+          <span>Trade{(state?.openCount ?? 0) > 0 ? ` (${state.openCount})` : ''}</span>
+        </button>
+        <button type="button" className={mobileTab === 'markets' ? 'is-active' : ''} onClick={() => selectMobileTab('markets')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span>Markets</span>
+        </button>
+        <button type="button" className={mobileTab === 'ai' ? 'is-active' : ''} onClick={() => selectMobileTab('ai')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z"/></svg>
+          <span>AI</span>
+        </button>
+      </nav>
+
       {indOpen && <IndicatorPicker existing={studies} onAdd={addStudy} onClose={() => setIndOpen(false)} />}
       {loginOpen && <LoginModal onToken={login} onOAuth={loginWithOAuth} onClose={() => setLoginOpen(false)} />}
       {aiSettings && (
@@ -743,24 +826,33 @@ export default function App() {
             setGroqKey(key);
             setGroqKeyState(key);
             aiSigRef.current = '';
-            setAi(prev => ({ ...prev, status: key ? 'idle' : 'off', insight: key ? prev.insight : null, error: null }));
+            setAi(prev => ({
+              ...prev,
+              status: 'idle',
+              insight: key ? prev.insight : null,
+              error: null,
+              provider: !isOnline ? 'local' : key ? 'groq' : 'gemini',
+            }));
           }}
         />
       )}
       <ChatPanel
-        open={chatOpen}
-        onClose={() => setChatOpen(false)}
+        open={chatOpen || mobileTab === 'ai'}
+        mobileDocked={mobileTab === 'ai'}
+        onClose={() => { setChatOpen(false); if (mobileTab === 'ai') setMobileTab('chart'); }}
         onOpenSettings={() => setAiSettings(true)}
         onAction={runAssistantAction}
+        candles={candles}
+        setup={setup}
         context={{
           symbol, name: info.name, timeframe: tf, price,
           tradeMode, stake: stakeQuote, multiplier, loggedIn: !!state?.loggedIn,
           modes: modesFor(symbol), positions: (state?.positions ?? []).map(p => ({ id: p.id, symbol: p.symbol, kind: p.kind, side: p.side })),
-          ai: insight ? { verdict: insight.verdict, confidence: insight.confidence, bias: insight.bias, play: insight.play?.side } : null,
+          ai: insight ? { verdict: insight.verdict, confidence: insight.confidence, bias: insight.bias, play: insight.play?.side, source: insight.source } : null,
           aiAuto: { enabled: aiAuto.enabled, minConfidence: aiAuto.minConfidence, trades: aiTrades, status: aiPlan.reason },
         }}
       />
-      {!chatOpen && <button className="chat-fab" onClick={() => setChatOpen(true)} type="button" title="Open Groq trading assistant">AI</button>}
+      {!chatOpen && <button className="chat-fab" onClick={() => setChatOpen(true)} type="button" title="Open AI trading assistant">AI</button>}
       {logOpen && (
         <Modal title="Connection & trade log" onClose={() => setLogOpen(false)} width={720}>
           <div style={{ maxHeight: '62vh', overflow: 'auto' }}><Logs logs={logs} /></div>

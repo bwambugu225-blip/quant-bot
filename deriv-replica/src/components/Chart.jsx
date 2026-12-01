@@ -68,7 +68,7 @@ export default function Chart({
   const { w, h } = useSize(wrapRef);
   const [hover, setHover] = React.useState(null);
   const [cursor, setCursor] = React.useState(null);
-  const [aiOpen, setAiOpen] = React.useState(true);
+  const [aiOpen, setAiOpen] = React.useState(() => (typeof window !== 'undefined' ? window.innerWidth > 640 : true));
   const [bars, setBars] = React.useState(DEFAULT_BARS);
   const [follow, setFollow] = React.useState(true);
   const [endIdx, setEndIdx] = React.useState(0);
@@ -765,62 +765,71 @@ export default function Chart({
 
       {showInsight && !insight && (
         <div className={`ai-card ai-card--neutral${aiOpen ? '' : ' is-collapsed'}`}>
-          <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle Groq read">
-            <span className="ai-card__tag">GROQ AI</span>
+          <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle AI read">
+            <span className="ai-card__tag">AI READ</span>
             {aiAutoArmed && <span className="ai-card__auto">AUTO</span>}
             <span className="ai-card__verdict" style={{ color: 'var(--text-mute)' }}>
-              {aiStatus === 'off' ? 'KEY REQUIRED' : aiStatus === 'loading' ? 'ANALYZING' : aiStatus === 'error' ? 'OFFLINE' : 'WAITING'}
+              {aiStatus === 'loading' ? 'ANALYZING' : aiStatus === 'error' ? 'FALLBACK' : 'WARMING UP'}
             </span>
             <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>
           </button>
           {aiOpen && (
             <div className="ai-card__note">
-              {aiStatus === 'off'
-                ? 'Connect Groq to get chart analysis. No rule-based signal is shown.'
-                : aiStatus === 'error'
-                  ? (aiError || 'Groq could not be reached. It will retry on the next closed bar.')
-                  : 'Groq is reading the last bars. Analysis is throttled so the API is not hammered.'}
-              {aiStatus === 'off' && onOpenAi && <button className="ai-card__use" onClick={onOpenAi} type="button">CONNECT GROQ</button>}
-              {aiStatus !== 'off' && onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">ANALYZE NOW</button>}
+              {aiStatus === 'error'
+                ? (aiError || 'Remote AI unavailable. Local AI will activate once 25 bars are loaded.')
+                : 'Reading incoming bars (Groq primary · Gemini rate-limit fallback · Local AI offline).'}
+              {onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">ANALYZE NOW</button>}
             </div>
           )}
         </div>
       )}
 
-      {showInsight && insight && (
-        <div className={`ai-card ai-card--${insight.bias}${aiOpen ? '' : ' is-collapsed'}`}>
-          <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title="Toggle AI read">
-            <span className="ai-card__tag">GROQ AI</span>
-            {aiAutoArmed && <span className="ai-card__auto">AUTO</span>}
-            <span className="ai-card__verdict">{insight.verdict}</span>
-            <span className="ai-card__conf">{insight.confidence}<i>%</i></span>
-            <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>
-          </button>
-          <div className="ai-card__meter"><span style={{ width: `${insight.confidence}%` }} /></div>
-          {aiOpen && (
-            <>
-              <div className="ai-card__rows">
-                {insight.bullets.map(b => (
-                  <div className="ai-row" key={b.key}>
-                    <span className="ai-row__k">{b.key}</span>
-                    <span className={`ai-row__v is-${b.tone}`}>{b.value}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="ai-card__note">
-                {insight.note}
-                {onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">REFRESH</button>}
-              </div>
-              <div className="ai-card__play">
-                <span>PLAY</span>{insight.play.text}
-                {onApplyPlay && (
-                  <button className="ai-card__use" onClick={onApplyPlay} type="button" title="Set the barrier to this play">Use</button>
+      {showInsight && insight && (() => {
+        const src = insight.source || 'groq';
+        const srcLabel = src === 'gemini' ? 'GEMINI AI' : src === 'local' ? 'LOCAL AI' : 'GROQ AI';
+        const srcTitle = src === 'gemini'
+          ? 'Gemini 4 Hydrogen fallback'
+          : src === 'local'
+            ? 'Offline deterministic quant AI'
+            : 'Groq primary AI';
+        return (
+          <div className={`ai-card ai-card--${insight.bias}${aiOpen ? '' : ' is-collapsed'}`}>
+            <button className="ai-card__head" onClick={() => setAiOpen(v => !v)} type="button" title={srcTitle}>
+              <span className="ai-card__tag">{srcLabel}</span>
+              {aiAutoArmed && <span className="ai-card__auto">AUTO</span>}
+              <span className="ai-card__verdict">{insight.verdict}</span>
+              <span className="ai-card__conf">{insight.confidence}<i>%</i></span>
+              <span className="ai-card__chev">{aiOpen ? '▾' : '▸'}</span>
+            </button>
+            <div className="ai-card__meter"><span style={{ width: `${insight.confidence}%` }} /></div>
+            {aiOpen && (
+              <>
+                {insight.fallbackReason && (
+                  <div className="ai-card__fallback">{insight.fallbackReason}</div>
                 )}
-              </div>
-            </>
-          )}
-        </div>
-      )}
+                <div className="ai-card__rows">
+                  {insight.bullets.map(b => (
+                    <div className="ai-row" key={b.key}>
+                      <span className="ai-row__k">{b.key}</span>
+                      <span className={`ai-row__v is-${b.tone}`}>{b.value}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="ai-card__note">
+                  {insight.note}
+                  {onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">REFRESH</button>}
+                </div>
+                <div className="ai-card__play">
+                  <span>PLAY</span>{insight.play.text}
+                  {onApplyPlay && (
+                    <button className="ai-card__use" onClick={onApplyPlay} type="button" title="Set the barrier to this play">Use</button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       <div className="chart-legend">
         {OVERLAY_DEFS.filter(o => overlays.includes(o.key)).map(o => (
