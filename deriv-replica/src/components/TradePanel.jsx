@@ -1,67 +1,84 @@
 import React from 'react';
-import { TOUCH_UNITS, barrierFromPercent, percentFromBarrier } from '../lib/contracts.js';
+import { TOUCH_UNITS, TRADE_MODES, barrierFromPercent, percentFromBarrier } from '../lib/contracts.js';
 import {
   CURRENCY, DEFAULT_STAKE, stakeLabel, convert, roundMoney, money, addComma, venueMin,
 } from '../lib/format.js';
-import { decimalsFor } from '../lib/symbols.js';
+import { decimalsFor, modesFor, multiplierPresets, touchPresets, symbolInfo } from '../lib/symbols.js';
+import { useProposal } from '../lib/useProposal.js';
 import { usePayout } from '../lib/usePayout.js';
-import AutoDesk from './AutoDesk.jsx';
 
-// Manual Touch / No Touch desk.
+// Manual trade desk: Touch / No Touch and Multipliers.
 //
-// The barrier is set as a percentage away from spot (or picked straight off the
-// chart) and the two buttons place Touch or No Touch at that barrier. Deriv
-// rejects a barrier that sits too close to the current price, so a percentage
-// keeps the control in a range the venue will quote. Both payouts are quoted
-// live from the public proposal gateway before the trader commits.
+// Touch sets a barrier as a percentage away from spot (or picked straight off
+// the chart) and places ONETOUCH / NOTOUCH at that barrier. Multipliers choose a
+// leverage ladder and place MULTUP / MULTDOWN with no expiry. Both families are
+// quoted live from the public proposal gateway before the trader commits.
 const PCT_PRESETS = [0.1, 0.25, 0.5, 1, 2];
 const DEFAULT_PCT = 0.25;
 const STAKE_PRESETS = [0.35, 1, 5, 10];
-const DURATION_PRESETS = [
-  [1, 'm', '1m'], [3, 'm', '3m'], [5, 'm', '5m'], [15, 'm', '15m'], [1, 'h', '1h'],
-];
 
 export default function TradePanel({
   auth, onLogin, onTrade, client, symbol, price,
   accountCurrency = CURRENCY, displayCurrency = CURRENCY,
   barrier, setBarrier, pickBarrier, setPickBarrier,
   positions = [], reports = [], pnl = 0, wins = 0, losses = 0,
-  auto = null, onAuto = () => {}, locked = false, onLock = () => {},
+  stakeQuote: initialStake = DEFAULT_STAKE, onStakeChange, locked = false, onLock = () => {},
+  mode = 'touch', onMode, onMultiplier = () => {}, onClose = () => {},
 }) {
   const pip = decimalsFor(symbol);
-  // Before login there is no account to price against, so quote in USD. Once
-  // authenticated the quote and the order use the account's own currency; the
-  // switcher only changes how the numbers are displayed.
-  const quoteCurrency = auth ? (accountCurrency || 'USD') : (auto?.currency || 'USD');
+  const availableModes = modesFor(symbol);
+  const activeMode = availableModes.includes(mode) ? mode : availableModes[0];
+  // Previews are priced in USD: the public gateway rejects KES. The placed order
+  // still uses the account currency, and the switcher only changes display.
+  const quoteCurrency = auth ? (accountCurrency || 'USD') : 'USD';
   const [direction, setDirection] = React.useState('above');
   const [pct, setPct] = React.useState(DEFAULT_PCT);
-  const [duration, setDuration] = React.useState(5);
-  const [unit, setUnit] = React.useState('m');
-  const [stakeQuote, setStakeQuoteState] = React.useState(() => Number(auto?.stake) || DEFAULT_STAKE);
+  const durationPresets = React.useMemo(() => touchPresets(symbol), [symbol]);
+  const [duration, setDuration] = React.useState(() => touchPresets(symbol)[0][0]);
+  const [unit, setUnit] = React.useState(() => touchPresets(symbol)[0][1]);
+  const [multiplier, setMultiplier] = React.useState(100);
+  const [stakeQuote, setStakeQuoteState] = React.useState(() => Number(initialStake) || DEFAULT_STAKE);
   const [busy, setBusy] = React.useState(false);
-  const [tab, setTab] = React.useState('manual');
+
+  const multPresets = React.useMemo(() => multiplierPresets(symbol), [symbol]);
+  React.useEffect(() => {
+    if (!multPresets.includes(multiplier)) setMultiplier(multPresets[0]);
+  }, [multPresets, multiplier]);
+
+  React.useEffect(() => {
+    if (!availableModes.includes(mode)) onMode?.(availableModes[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol, mode]);
+
+  React.useEffect(() => {
+    const first = touchPresets(symbol)[0];
+    setDuration(first[0]);
+    setUnit(first[1]);
+  }, [symbol]);
 
   const stake = stakeQuote;
-  const minQuote = venueMin(quoteCurrency);
+  const quoteStake = +convert(stakeQuote, quoteCurrency, 'USD').toFixed(2);
+  const minQuote = venueMin(quoteCurrency, activeMode);
   const stakeShown = roundMoney(convert(stakeQuote, quoteCurrency, displayCurrency), displayCurrency);
   const minShown = roundMoney(convert(minQuote, quoteCurrency, displayCurrency), displayCurrency);
-  // Manual and auto share one stake; a user change is mirrored into the bot
-  // config so a reload keeps the size the trader last chose.
-  const applyStake = q => { setStakeQuoteState(q); onAuto?.({ stake: q }); };
-  const setStakeFromDisplay = v => applyStake(roundMoney(convert(+v || 0, displayCurrency, quoteCurrency), quoteCurrency));
-  React.useEffect(() => {
-    const q = Number(auto?.stake);
-    if (!Number.isFinite(q) || q <= 0) return;
-    if (Math.abs(q - stakeQuote) > 0.005) setStakeQuoteState(q);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quoteCurrency, auto?.stake]);
+  const applyStake = q => { const next = Math.max(minQuote, Number(q) || minQuote); setStakeQuoteState(next); onStakeChange?.(next); };
+  const setStakeFromDisplay = v => applyStake(Math.max(minQuote, roundMoney(convert(+v || 0, displayCurrency, quoteCurrency), quoteCurrency)));
+  React.useEffect(() => { setStakeQuoteState(Number(initialStake) || DEFAULT_STAKE); }, [initialStake]);
   const stakePreset = v => (quoteCurrency === 'KES' ? roundMoney(convert(v, 'USD', 'KES'), 'KES') : v);
 
-  // The quote currency changes when the session restores a non-USD account.
+  // A quote amount belongs to the account currency. Convert it when the session
+  // restores a different account, and never leave it below the venue minimum.
+  const quoteRef = React.useRef(quoteCurrency);
   React.useEffect(() => {
-    if (stakeQuote < minQuote - 1e-9) setStakeQuoteState(minQuote);
+    const prev = quoteRef.current;
+    if (prev !== quoteCurrency) {
+      quoteRef.current = quoteCurrency;
+      applyStake(Math.max(roundMoney(convert(stakeQuote, prev, quoteCurrency), quoteCurrency), minQuote));
+    } else if (stakeQuote < minQuote - 1e-9) {
+      applyStake(minQuote);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [minQuote]);
+  }, [quoteCurrency, minQuote]);
 
   // Seed the barrier against the first real price for this market.
   React.useEffect(() => {
@@ -102,16 +119,28 @@ export default function TradePanel({
 
   const base = {
     underlying_symbol: symbol,
-    amount: +stake.toFixed(2),
+    amount: quoteStake,
     basis: 'stake',
-    currency: quoteCurrency,
+    currency: 'USD',
     duration,
     duration_unit: unit,
     barrier: barrier != null ? String(barrier) : undefined,
   };
-  const deps = [client, symbol, stakeQuote, duration, unit, quoteCurrency, barrier];
-  const touchPayout = usePayout(client, barrier != null ? { ...base, contract_type: 'ONETOUCH' } : null, deps);
-  const noTouchPayout = usePayout(client, barrier != null ? { ...base, contract_type: 'NOTOUCH' } : null, deps);
+  const deps = [client, symbol, stakeQuote, duration, unit, quoteCurrency, barrier, activeMode];
+  const touchActive = activeMode === 'touch';
+  const touchPayout = usePayout(client, touchActive && barrier != null ? { ...base, contract_type: 'ONETOUCH' } : null, deps);
+  const noTouchPayout = usePayout(client, touchActive && barrier != null ? { ...base, contract_type: 'NOTOUCH' } : null, deps);
+
+  const multBase = {
+    underlying_symbol: symbol,
+    amount: quoteStake,
+    basis: 'stake',
+    currency: 'USD',
+    multiplier: String(multiplier),
+  };
+  const multDeps = [client, symbol, stakeQuote, quoteCurrency, multiplier, activeMode];
+  const longQuote = useProposal(client, activeMode === 'multiplier' ? { ...multBase, contract_type: 'MULTUP' } : null, multDeps);
+  const shortQuote = useProposal(client, activeMode === 'multiplier' ? { ...multBase, contract_type: 'MULTDOWN' } : null, multDeps);
 
   const place = side => {
     if (!auth) { onLogin(); return; }
@@ -121,31 +150,62 @@ export default function TradePanel({
     setTimeout(() => setBusy(false), 700);
   };
 
+  const placeMultiplier = side => {
+    if (!auth) { onLogin(); return; }
+    setBusy(true);
+    onMultiplier({ side, stake, multiplier, kind: 'multiplier' });
+    setTimeout(() => setBusy(false), 700);
+  };
+
   const fmtPx = v => (v == null || !Number.isFinite(+v) ? '—' : Number(v).toFixed(pip));
-  const pctOf = v => (v == null || stake <= 0 ? null : (v / stake - 1) * 100);
-  const payoutText = p => (p === undefined ? 'Quoting…' : p == null ? 'No quote' : money(p, quoteCurrency, displayCurrency));
+  const pctOf = v => (v == null || quoteStake <= 0 ? null : (v / quoteStake - 1) * 100);
+  const payoutText = p => (p === undefined ? 'Quoting…' : p == null ? 'No quote' : money(p, 'USD', displayCurrency));
+  const quoteText = q => {
+    if (q.status === 'quoting') return 'Quoting…';
+    if (q.status !== 'ok') return 'Unavailable';
+    return `comm. ${money(q.proposal?.commission || 0, 'USD', displayCurrency)}`;
+  };
+  const stopOutText = q => {
+    const v = Number(q.proposal?.limit_order?.stop_out?.value);
+    return Number.isFinite(v) ? `stop-out ${fmtPx(v)}` : '';
+  };
+  const contractLabel = ct => {
+    const s = String(ct || '');
+    if (s === 'MULTUP') return 'LONG';
+    if (s === 'MULTDOWN') return 'SHORT';
+    if (s.includes('NO TOUCH') || s === 'NOTOUCH') return 'NO TOUCH';
+    return 'TOUCH';
+  };
 
   return (
     <div className="trade">
-      <div className="dock-tabs">
-        <button className={tab === 'manual' ? 'is-on' : ''} onClick={() => setTab('manual')} type="button">Manual</button>
-        <button className={tab === 'auto' ? 'is-on' : ''} onClick={() => setTab('auto')} type="button">
-          AI Auto
-          <span className={`dock-tabs__dot${auto?.enabled ? ' is-on' : ''}`} />
-        </button>
-      </div>
-
-      {tab === 'manual' && (<>
+      <>
       <div className="quote">
         <div className="quote__k">Spot</div>
         <div className="quote__v">{fmtPx(price)}</div>
         <div className="quote__meta">
-          {livePct != null
-            ? <>barrier <b>{fmtPx(barrier)}</b> · {livePct.toFixed(2)}% {effectiveDir}{locked && <span className="lock-badge">LOCKED</span>}</>
-            : 'waiting for the feed'}
+          {activeMode === 'multiplier'
+            ? 'no expiry · close at market'
+            : livePct != null
+              ? <>barrier <b>{fmtPx(barrier)}</b> · {livePct.toFixed(2)}% {effectiveDir}{locked && <span className="lock-badge">LOCKED</span>}</>
+              : 'waiting for the feed'}
         </div>
       </div>
 
+      <div className="seg seg--wide trade-mode">
+        {TRADE_MODES.map(m => (
+          <button
+            key={m.id}
+            className={activeMode === m.id ? 'is-active' : ''}
+            onClick={() => onMode?.(m.id)}
+            disabled={!availableModes.includes(m.id)}
+            title={availableModes.includes(m.id) ? m.label : `Not offered on ${symbolInfo(symbol).name}`}
+            type="button"
+          >{m.label}</button>
+        ))}
+      </div>
+
+      {activeMode === 'touch' && (<>
       <section className="panel-block">
         <div className="block-head">
           <span>Barrier</span>
@@ -185,7 +245,7 @@ export default function TradePanel({
           <span className="block-head__hint">{duration}{unit} from now</span>
         </div>
         <div className="chip-row">
-          {DURATION_PRESETS.map(([d, u, label]) => (
+          {durationPresets.map(([d, u, label]) => (
             <button
               key={label}
               className={`chip${duration === d && unit === u ? ' is-on' : ''}`}
@@ -207,6 +267,31 @@ export default function TradePanel({
           </label>
         </div>
       </section>
+      </>)}
+
+      {activeMode === 'multiplier' && (
+        <section className="panel-block">
+          <div className="block-head">
+            <span>Multiplier</span>
+            <span className="block-head__hint">leverage · no expiry</span>
+          </div>
+          <div className="chip-row">
+            {multPresets.map(v => (
+              <button key={v} className={`chip${multiplier === v ? ' is-on' : ''}`} onClick={() => setMultiplier(v)} type="button">x{v}</button>
+            ))}
+          </div>
+          <div className="trade__row">
+            <label className="field">
+              <span className="field__lbl">Leverage</span>
+              <input type="number" min="1" step="1" value={multiplier} onChange={e => setMultiplier(Math.max(1, Math.round(+e.target.value || 1)))} />
+            </label>
+            <div className="mult-meta">
+              <span>{quoteText(longQuote)}</span>
+              <span>{stopOutText(longQuote)}</span>
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="panel-block">
         <div className="block-head">
@@ -220,6 +305,7 @@ export default function TradePanel({
         <div className="chip-row">
           {STAKE_PRESETS.map(v => {
             const q = stakePreset(v);
+            if (q < minQuote - 1e-9) return null;
             const shown = roundMoney(convert(q, quoteCurrency, displayCurrency), displayCurrency);
             return (
               <button key={v} className={`chip${Math.abs(stakeShown - shown) < 0.02 ? ' is-on' : ''}`} onClick={() => applyStake(q)} type="button">
@@ -230,22 +316,38 @@ export default function TradePanel({
         </div>
       </section>
 
-      <div className="trade__btns">
-        <button className="trade-btn trade-btn--touch" onClick={() => place('touch')} disabled={busy || barrier == null || touchPayout === null} type="button">
-          <span className="trade-btn__label">Touch</span>
-          <span className="trade-btn__sub">{payoutText(touchPayout)}</span>
-          <span className="trade-btn__pct">{touchPayout != null && pctOf(touchPayout) != null ? `${pctOf(touchPayout) >= 0 ? '+' : ''}${pctOf(touchPayout).toFixed(0)}%` : ''}</span>
-        </button>
-        <button className="trade-btn trade-btn--notouch" onClick={() => place('no_touch')} disabled={busy || barrier == null || noTouchPayout === null} type="button">
-          <span className="trade-btn__label">No Touch</span>
-          <span className="trade-btn__sub">{payoutText(noTouchPayout)}</span>
-          <span className="trade-btn__pct">{noTouchPayout != null && pctOf(noTouchPayout) != null ? `${pctOf(noTouchPayout) >= 0 ? '+' : ''}${pctOf(noTouchPayout).toFixed(0)}%` : ''}</span>
-        </button>
-      </div>
+      {activeMode === 'touch' ? (
+        <div className="trade__btns">
+          <button className="trade-btn trade-btn--touch" onClick={() => place('touch')} disabled={busy || barrier == null || touchPayout === null} type="button">
+            <span className="trade-btn__label">Touch</span>
+            <span className="trade-btn__sub">{payoutText(touchPayout)}</span>
+            <span className="trade-btn__pct">{touchPayout != null && pctOf(touchPayout) != null ? `${pctOf(touchPayout) >= 0 ? '+' : ''}${pctOf(touchPayout).toFixed(0)}%` : ''}</span>
+          </button>
+          <button className="trade-btn trade-btn--notouch" onClick={() => place('no_touch')} disabled={busy || barrier == null || noTouchPayout === null} type="button">
+            <span className="trade-btn__label">No Touch</span>
+            <span className="trade-btn__sub">{payoutText(noTouchPayout)}</span>
+            <span className="trade-btn__pct">{noTouchPayout != null && pctOf(noTouchPayout) != null ? `${pctOf(noTouchPayout) >= 0 ? '+' : ''}${pctOf(noTouchPayout).toFixed(0)}%` : ''}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="trade__btns">
+          <button className="trade-btn trade-btn--up" onClick={() => placeMultiplier('up')} disabled={busy || longQuote.status === 'error'} type="button">
+            <span className="trade-btn__label">Long</span>
+            <span className="trade-btn__sub">{quoteText(longQuote)}</span>
+            <span className="trade-btn__pct">x{multiplier}</span>
+          </button>
+          <button className="trade-btn trade-btn--down" onClick={() => placeMultiplier('down')} disabled={busy || shortQuote.status === 'error'} type="button">
+            <span className="trade-btn__label">Short</span>
+            <span className="trade-btn__sub">{quoteText(shortQuote)}</span>
+            <span className="trade-btn__pct">x{multiplier}</span>
+          </button>
+        </div>
+      )}
 
       <p className="trade__desc">
-        Touch wins if the price reaches the barrier before expiry. No Touch wins if it never does.
-        Both sides are quoted live before you commit.
+        {activeMode === 'touch'
+          ? 'Touch wins if the price reaches the barrier before expiry. No Touch wins if it never does. Both sides are quoted live before you commit.'
+          : 'Multipliers stay open until you close them or the venue stops them out. Commission and stop-out are quoted live before you commit.'}
       </p>
       {!auth && (
         <button className="btn btn--primary trade__login" onClick={onLogin} type="button">
@@ -254,25 +356,11 @@ export default function TradePanel({
       )}
 
       <div className="trade__hint">
-        Payout quoted for {addComma(stakeShown, 2)} {displayCurrency}. “No quote” means the venue offers no return at this distance. Drag the barrier on the chart to lock a target.
+        {activeMode === 'touch'
+          ? `Payout quoted for ${addComma(stakeShown, 2)} ${displayCurrency}. “No quote” means the venue offers no return at this distance. Drag the barrier on the chart to lock a target.`
+          : `Stake ${addComma(stakeShown, 2)} ${displayCurrency} at x${multiplier}. Long profits when price rises; Short profits when it falls. A stop-out closes the position automatically.`}
       </div>
-      </>)}
-
-      {tab === 'auto' && (
-        <AutoDesk
-          auto={auto || {}}
-          auth={auth}
-          onLogin={onLogin}
-          onAuto={onAuto}
-          accountCurrency={accountCurrency}
-          displayCurrency={displayCurrency}
-          symbol={symbol}
-          price={price}
-          setStakeQuote={applyStake}
-          stakeShown={stakeShown}
-          minShown={minShown}
-        />
-      )}
+      </>
 
       <section className="stack">
         <div className="stack__head">
@@ -287,18 +375,23 @@ export default function TradePanel({
         </div>
         {positions.length === 0 ? (
           <div className="stack__empty">Flat — no open contracts.</div>
-        ) : positions.slice(0, 6).map(p => (
-          <div className="pos" key={p.id}>
-            <span className={`pos__side ${String(p.contractType).includes('NO') ? 'is-no' : 'is-touch'}`}>
-              {String(p.contractType).includes('NO') ? 'NO TOUCH' : 'TOUCH'}
-            </span>
-            <span className="pos__sym">{p.symbol}</span>
-            <span className="pos__stake">{money(p.stake, accountCurrency, displayCurrency)}</span>
-            <span className={`pos__pnl ${p.profit > 0 ? 'is-up' : p.profit < 0 ? 'is-down' : ''}`}>
-              {p.profit >= 0 ? '+' : ''}{money(p.profit || 0, accountCurrency, displayCurrency)}
-            </span>
-          </div>
-        ))}
+        ) : positions.slice(0, 6).map(p => {
+          const label = contractLabel(p.contractType);
+          const sideClass = label === 'NO TOUCH' ? 'is-no' : label === 'SHORT' ? 'is-down' : 'is-touch';
+          return (
+            <div className={`pos${p.kind === 'multiplier' ? ' pos--mult' : ''}`} key={p.id}>
+              <span className={`pos__side ${sideClass}`}>{label}</span>
+              <span className="pos__sym">{p.symbol}</span>
+              <span className="pos__stake">{money(p.stake, accountCurrency, displayCurrency)}</span>
+              <span className={`pos__pnl ${p.profit > 0 ? 'is-up' : p.profit < 0 ? 'is-down' : ''}`}>
+                {p.profit >= 0 ? '+' : ''}{money(p.profit || 0, accountCurrency, displayCurrency)}
+              </span>
+              {p.kind === 'multiplier' && (
+                <button className="pos__close" onClick={() => onClose(p.id)} title="Close at market" aria-label={`Close ${p.symbol} position`} type="button">×</button>
+              )}
+            </div>
+          );
+        })}
       </section>
 
       {reports.length > 0 && (
@@ -308,7 +401,7 @@ export default function TradePanel({
             <div className="pos pos--closed" key={`${r.id || i}`}>
               <span className={`pos__dot ${r.won ? 'is-up' : 'is-down'}`} />
               <span className="pos__sym">{r.symbol || symbol}</span>
-              <span className="pos__stake">{String(r.contractType || 'TOUCH').replace('ONE', '')}</span>
+              <span className="pos__stake">{contractLabel(r.contractType)}</span>
               <span className={`pos__pnl ${r.won ? 'is-up' : 'is-down'}`}>{r.won ? '+' : '−'}{money(Math.abs(r.profit || 0), accountCurrency, displayCurrency)}</span>
             </div>
           ))}

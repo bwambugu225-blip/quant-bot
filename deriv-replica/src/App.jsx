@@ -2,6 +2,7 @@ import React from 'react';
 import Chart, { OVERLAY_DEFS } from './components/Chart.jsx';
 import Watchlist from './components/Watchlist.jsx';
 import TradePanel from './components/TradePanel.jsx';
+import QuickTrade from './components/QuickTrade.jsx';
 import StatusBar from './components/StatusBar.jsx';
 import { Modal, LoginModal, IndicatorPicker, Logs } from './components/Modals.jsx';
 import { useTerminal } from './lib/useTerminal.js';
@@ -11,7 +12,7 @@ import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
 import { studyKey } from './lib/studies.js';
 import { buildInsight } from './lib/insight.js';
 import { analyzePriceAction } from './lib/priceAction.js';
-import { CURRENCY, DISPLAY_CURRENCIES, money } from './lib/format.js';
+import { CURRENCY, DEFAULT_STAKE, DISPLAY_CURRENCIES, money } from './lib/format.js';
 
 const CHART_MODES = [['candles', 'Candles'], ['heiken', 'Heikin'], ['line', 'Line'], ['area', 'Area']];
 const DRAW_TOOLS = [
@@ -55,6 +56,9 @@ export default function App() {
   const [indOpen, setIndOpen] = React.useState(false);
   const [loginOpen, setLoginOpen] = React.useState(false);
   const [logOpen, setLogOpen] = React.useState(false);
+  const [chartFull, setChartFull] = React.useState(false);
+  const [stakeQuote, setStakeQuote] = React.useState(DEFAULT_STAKE);
+  const [tradeMode, setTradeMode] = React.useState('touch');
 
   const symbol = state?.selectedSymbol || 'R_75';
   const info = symbolInfo(symbol);
@@ -73,6 +77,13 @@ export default function App() {
 
   // A barrier belongs to the market it was placed against.
   React.useEffect(() => { setBarrier(null); setBarrierLocked(false); setPickBarrier(false); }, [symbol]);
+
+  React.useEffect(() => {
+    if (!chartFull) return undefined;
+    const onKey = e => { if (e.key === 'Escape') setChartFull(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chartFull]);
 
   const candles = React.useMemo(() => {
     if (barSource === 'tick') {
@@ -128,12 +139,12 @@ export default function App() {
   const feedState = marketLive ? 'LIVE' : health?.connected ? 'FEED' : 'LINKING';
 
   return (
-    <div className="app">
+    <div className={`app${chartFull ? ' app--fullchart' : ''}`}>
       <header className="topbar">
         <div className="brand">
           <span className="brand__mark">S</span>
           <span className="brand__name">SYNTH DESK</span>
-          <span className="brand__sub">DERIV SYNTHETICS</span>
+          <span className="brand__sub">DERIV MULTI-ASSET</span>
         </div>
 
         <button className={`topbtn${watchOpen ? ' is-on' : ''}`} onClick={() => setWatchOpen(v => !v)} type="button" title="Toggle markets">
@@ -282,14 +293,34 @@ export default function App() {
               showInsight={showInsight}
               onApplyPlay={applyPlay}
               onBarrierChange={lockBarrier}
+              fullscreen={chartFull}
+              onToggleFullscreen={() => setChartFull(v => !v)}
             />
+            {chartFull && (
+              <QuickTrade
+                auth={!!state?.loggedIn}
+                onLogin={() => setLoginOpen(true)}
+                onTrade={order => terminal.placeTouch(order)}
+                client={client}
+                symbol={symbol}
+                price={price}
+                accountCurrency={state?.currency}
+                displayCurrency={displayCurrency}
+                barrier={barrier}
+                stakeQuote={stakeQuote}
+                mode={tradeMode}
+                onMode={setTradeMode}
+                onMultiplier={order => terminal.placeMultiplier(order)}
+                onExit={() => setChartFull(false)}
+              />
+            )}
           </div>
 
           <aside className="dock">
             <div className="dock__head">
               <div>
                 <div className="dock__eyebrow">TRADE DESK</div>
-                <div className="dock__title">Touch / No Touch</div>
+                <div className="dock__title">{tradeMode === 'multiplier' ? 'Multipliers' : 'Touch / No Touch'}</div>
               </div>
               <div className="dock__market">
                 <span className={`dot ${health?.connected ? 'is-live is-pulse' : 'is-err'}`} />
@@ -312,13 +343,17 @@ export default function App() {
                 onLock={setBarrierLocked}
                 pickBarrier={pickBarrier}
                 setPickBarrier={setPickBarrier}
+                stakeQuote={stakeQuote}
+                onStakeChange={setStakeQuote}
+                mode={tradeMode}
+                onMode={setTradeMode}
+                onMultiplier={order => terminal.placeMultiplier(order)}
+                onClose={id => terminal.closePosition(id)}
                 positions={state?.positions ?? []}
                 reports={state?.reports ?? []}
                 pnl={state?.pnl ?? 0}
                 wins={state?.wins ?? 0}
                 losses={state?.losses ?? 0}
-                auto={state?.auto}
-                onAuto={patch => terminal.setAuto(patch)}
               />
             </div>
           </aside>

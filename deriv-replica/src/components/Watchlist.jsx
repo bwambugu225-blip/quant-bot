@@ -1,9 +1,9 @@
 import React from 'react';
 import { SYMBOLS, SYMBOL_GROUPS, pipSize, symbolInfo } from '../lib/symbols.js';
 
-// Left watchlist: every synthetic index, grouped by family, with a live price
-// and the change since the start of the imported window. Clicking a row selects
-// that market for the chart and the trade desk.
+// Left watchlist: every supported Deriv market, grouped by asset class, with a
+// live price and the change since the start of the imported window. Clicking a
+// row selects that market for the chart and the trade desk.
 export default function Watchlist({ store, tick, selected, onSelect, onCollapse }) {
   const [q, setQ] = React.useState('');
   const rows = React.useMemo(() => {
@@ -23,7 +23,7 @@ export default function Watchlist({ store, tick, selected, onSelect, onCollapse 
     <aside className="watch">
       <div className="watch__head">
         <div>
-          <div className="watch__eyebrow">DERIV SYNTHETICS</div>
+          <div className="watch__eyebrow">DERIV MARKETS</div>
           <div className="watch__title">Markets <span>{SYMBOLS.length}</span></div>
         </div>
         <button className="watch__collapse" onClick={onCollapse} type="button" title="Hide markets" aria-label="Hide markets">‹</button>

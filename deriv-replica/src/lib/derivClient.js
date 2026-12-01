@@ -33,7 +33,12 @@ export class DerivClient {
   constructor() {
     this.appId = appId();
     this.ws = null;          // authenticated trading socket
-    this.mws = null;         // public market socket
+    this.mws = null;         // public market socket (primary)
+    this.mws2 = null;        // second public socket for the overflow past 40 subscriptions
+    this._mwsSubs = new Set();
+    this._mws2Subs = new Set();
+    this._pendingMarketSubs = new Set();
+    this._subRetryTimers = new Map();
     this.rid = 0;
     this.token = '';
     // 'oauth' sends only `Authorization: Bearer`; a Personal Access Token also
@@ -70,6 +75,13 @@ export class DerivClient {
     this._tickWindow = [];          // epochs of recent ticks, for a rate reading
     this._staleTimer = null;
     this._mwsReconns = 0;           // lifetime reconnect count
+    this._mws2Attempts = 0;
+    this._mws2UseLegacy = false;
+    this._mws2ReconnAt = 0;
+    this._mws2Reconns = 0;
+    this._mws2Reconn = null;
+    this._mws2State = 'idle';
+    this._mws2StartedAt = 0;
     this._installNetHooks();
   }
 
@@ -86,6 +98,7 @@ export class DerivClient {
     const revive = () => {
       if (this._closing) return;
       this.connectMarket();
+      if (this.mws2 || this._pendingMarketSubs.size) this.connectMarketAux();
       // Rebuild the trading socket from the session, not the socket's own flag:
       // the session can outlive a dropped socket, and that is exactly the state
       // a backgrounded tab wakes up in.
@@ -122,11 +135,14 @@ export class DerivClient {
       this.emit('market-open');
       this.startHeartbeat();
       this._startStaleWatch();
+      this._flushMarketSubs();
     };
     mws.onmessage = e => this._onMessage(e, 'market');
     mws.onerror = () => this.emit('market-error', { url });
     mws.onclose = () => {
       if (this.mws === mws) this.mws = null;
+      this._mwsSubs.forEach(sym => this._pendingMarketSubs.add(sym));
+      this._mwsSubs.clear();
       this.emit('market-close');
       if (this._closing) return;
       this._mwsReconns++;
@@ -141,6 +157,87 @@ export class DerivClient {
     this._setMwsState('retrying', { in: delay, attempt: this.mwsAttempts });
     const jitter = delay * (0.85 + Math.random() * 0.3);
     this._mwsReconn = setTimeout(() => this.connectMarket(), jitter);
+  }
+
+  // Deriv caps one public socket at 40 market subscriptions. The catalogue is
+  // larger than that, so overflow markets move to a second socket. It opens
+  // only when needed, keeping the common case at one connection.
+  connectMarketAux() {
+    if (this._closing) return;
+    if (this.mws2 && (this.mws2.readyState === WebSocket.OPEN || this.mws2.readyState === WebSocket.CONNECTING)) return;
+    if (this._mws2Reconn) { clearTimeout(this._mws2Reconn); this._mws2Reconn = null; }
+    const url = this._mws2UseLegacy ? `${WS_BASE}?app_id=${this.appId}` : PUBLIC_WS;
+    this._mws2State = 'connecting';
+    const mws2 = new WebSocket(url);
+    this.mws2 = mws2;
+    mws2.onopen = () => {
+      this._mws2Attempts = 0;
+      this._mws2StartedAt = Date.now();
+      this._mws2State = 'open';
+      this.emit('log', { t: '[MARKET] Second public socket connected — spreading subscriptions', k: 'i' });
+      this.startHeartbeat();
+      this._flushMarketSubs();
+    };
+    mws2.onmessage = e => this._onMessage(e, 'market2');
+    mws2.onerror = () => this.emit('market-error', { url, socket: 2 });
+    mws2.onclose = () => {
+      if (this.mws2 === mws2) this.mws2 = null;
+      this._mws2Subs.forEach(sym => this._pendingMarketSubs.add(sym));
+      this._mws2Subs.clear();
+      if (this._closing) return;
+      this._mws2Reconns++;
+      if (!this._mws2UseLegacy) { this._mws2UseLegacy = true; this._scheduleMws2(700); return; }
+      const delay = Math.min(600 * Math.pow(1.5, this._mws2Attempts++), 15000);
+      this._scheduleMws2(delay);
+    };
+  }
+
+  _scheduleMws2(delay) {
+    this._mws2ReconnAt = Date.now() + delay;
+    this._mws2State = 'retrying';
+    const jitter = delay * (0.85 + Math.random() * 0.3);
+    this._mws2Reconn = setTimeout(() => this.connectMarketAux(), jitter);
+  }
+
+  // A closed exchange or a full socket can reject a subscription. Free the
+  // slot and retry later; the watchlist keeps the row and fills in when the
+  // venue opens.
+  _marketSubscriptionError(msg) {
+    const sym = msg.echo_req.ticks_history;
+    this._mwsSubs.delete(sym);
+    this._mws2Subs.delete(sym);
+    if (this._closing) return;
+    this.emit('log', { t: `[MARKET] ${sym} subscription — ${msg.error.message}`, k: 'w' });
+    if (this._subRetryTimers.has(sym)) return;
+    const retryable = ['MarketIsClosed', 'SubscriptionLimitExceeded'].includes(msg.error.code);
+    if (!retryable) return;
+    const timer = setTimeout(() => {
+      this._subRetryTimers.delete(sym);
+      if (this._closing) return;
+      this._pendingMarketSubs.add(sym);
+      this._flushMarketSubs();
+    }, 60000);
+    timer.unref?.();
+    this._subRetryTimers.set(sym, timer);
+  }
+
+  _flushMarketSubs() {
+    if (!this._pendingMarketSubs.size) return;
+    const deliver = (ws, own, other, limit) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      for (const sym of [...this._pendingMarketSubs]) {
+        if (own.size >= limit) break;
+        if (other.has(sym)) { this._pendingMarketSubs.delete(sym); continue; }
+        const retry = this._subRetryTimers.get(sym);
+        if (retry) { clearTimeout(retry); this._subRetryTimers.delete(sym); }
+        this._sendOn(ws, { ticks_history: sym, end: 'latest', count: HISTORY_PAGE, style: 'ticks', subscribe: 1 });
+        own.add(sym);
+        this._pendingMarketSubs.delete(sym);
+      }
+    };
+    deliver(this.mws, this._mwsSubs, this._mws2Subs, 40);
+    deliver(this.mws2, this._mws2Subs, this._mwsSubs, 40);
+    if (this._pendingMarketSubs.size && !this.mws2) this.connectMarketAux();
   }
 
   // A feed that has gone quiet for a while is as broken as one that closed.
@@ -164,10 +261,14 @@ export class DerivClient {
   // Rebuild the market stream without a page reload.
   reconnectMarket() {
     if (this._mwsReconn) { clearTimeout(this._mwsReconn); this._mwsReconn = null; }
+    if (this._mws2Reconn) { clearTimeout(this._mws2Reconn); this._mws2Reconn = null; }
+    const hadAux = !!this.mws2 || this._mws2Subs.size > 0;
     if (this.mws) { try { this.mws.close(); } catch (e) { /* ignore */ } this.mws = null; }
+    if (this.mws2) { try { this.mws2.close(); } catch (e) { /* ignore */ } this.mws2 = null; }
     this.mwsAttempts = 0;
     this._mwsUseLegacy = false;
     this.connectMarket();
+    if (hadAux) this.connectMarketAux();
     this.emit('log', { t: '[MARKET] Manual reconnect', k: 'i' });
   }
 
@@ -486,8 +587,12 @@ export class DerivClient {
     if ((socket === 'both' || socket === 'ws') && this.ws && this.ws.readyState === WebSocket.OPEN) {
       symbols.forEach(s => this.send(msg(typeof s === 'string' ? s : s.sym)));
     }
-    if ((socket === 'both' || socket === 'mws') && this.mws && this.mws.readyState === WebSocket.OPEN) {
-      symbols.forEach(s => this._sendOn(this.mws, msg(typeof s === 'string' ? s : s.sym)));
+    if (socket === 'both' || socket === 'mws') {
+      symbols.forEach(s => {
+        const sym = typeof s === 'string' ? s : s.sym;
+        if (!this._mwsSubs.has(sym) && !this._mws2Subs.has(sym)) this._pendingMarketSubs.add(sym);
+      });
+      this._flushMarketSubs();
     }
     this.emit('log', { t: `[SUB] ${symbols.length} markets · ${HISTORY_PAGE}-tick pages`, k: 'i' });
   }
@@ -521,6 +626,7 @@ export class DerivClient {
       this._beatSecs = 0;
       if (this.ws && this.ws.readyState === WebSocket.OPEN) { try { this.send({ ping: 1 }); } catch (e) {} }
       if (this.mws && this.mws.readyState === WebSocket.OPEN) { try { this._sendOn(this.mws, { ping: 1 }); } catch (e) {} }
+      if (this.mws2 && this.mws2.readyState === WebSocket.OPEN) { try { this._sendOn(this.mws2, { ping: 1 }); } catch (e) {} }
     });
   }
 
@@ -529,10 +635,12 @@ export class DerivClient {
   _onMessage(e, source) {
     let msg; try { msg = JSON.parse(e.data); } catch (ex) { return; }
     if (msg.msg_type === 'ping' || msg.msg_type === 'pong') return;
+    if (msg.error && msg.echo_req?.ticks_history) this._marketSubscriptionError(msg);
     if (msg.msg_type === 'tick' && msg.tick) this._noteTick(msg.tick);
     if (msg.req_id && this._cfCbs && this._cfCbs[msg.req_id]) {
       const cb = this._cfCbs[msg.req_id]; delete this._cfCbs[msg.req_id]; cb(msg); return;
     }
+    if (msg.req_id && this._proposalCbs && this._proposalCbs[msg.req_id]) { this._resolveProposal(msg); return; }
     if (msg.req_id && this._payoutCbs && this._payoutCbs[msg.req_id]) { this._resolvePayout(msg); return; }
     // Chart history streams keep the same req_id, so the callback stays
     // registered for the life of the subscription (forget stops it upstream).
@@ -576,6 +684,20 @@ export class DerivClient {
     this._sendOn(socket, {
       proposal: 1, amount: 1, basis: 'stake', currency: CURRENCY, ...fields, req_id: id,
     });
+    return id;
+  }
+
+  // Full proposal details for the multiplier ticket: commission and stop-out
+  // are in the proposal, while `payout` is zero by design for these contracts.
+  requestProposal(fields, cb) {
+    const socket = (this.mws && this.mws.readyState === WebSocket.OPEN)
+      ? this.mws
+      : (this.ws && this.ws.readyState === WebSocket.OPEN ? this.ws : null);
+    if (!socket) return null;
+    const id = this.nextId();
+    this._proposalCbs = this._proposalCbs || {};
+    this._proposalCbs[id] = cb;
+    this._sendOn(socket, { proposal: 1, ...fields, req_id: id });
     return id;
   }
 
@@ -624,6 +746,13 @@ export class DerivClient {
     else cb({ payout: +msg.proposal.payout || 0, askPrice: +msg.proposal.ask_price || 0 });
   }
 
+  _resolveProposal(msg) {
+    const cb = this._proposalCbs?.[msg.req_id];
+    if (!cb) return;
+    delete this._proposalCbs[msg.req_id];
+    cb(msg);
+  }
+
   // Currency is fixed per account on Deriv, but the UI reads it here so a
   // future multi-currency account list can drive it.
   setCurrency(currency) { this.currency = currency || 'USD'; this.emit('log', { t: `[AUTH] Currency ${this.currency}`, k: 'i' }); }
@@ -633,10 +762,15 @@ export class DerivClient {
     this.stopHeartbeat();
     if (this._staleTimer) { this._staleTimer(); this._staleTimer = null; }
     if (this._mwsReconn) { clearTimeout(this._mwsReconn); this._mwsReconn = null; }
+    if (this._mws2Reconn) { clearTimeout(this._mws2Reconn); this._mws2Reconn = null; }
     if (this._reconn) { clearTimeout(this._reconn); this._reconn = null; }
     if (this.ws) { try { this.ws.close(); } catch (e) { /* ignore */ } }
     if (this.mws) { try { this.mws.close(); } catch (e) { /* ignore */ } }
-    this.ws = null; this.mws = null;
+    if (this.mws2) { try { this.mws2.close(); } catch (e) { /* ignore */ } }
+    this.ws = null; this.mws = null; this.mws2 = null;
+    this._mwsSubs.clear(); this._mws2Subs.clear(); this._pendingMarketSubs.clear();
+    this._subRetryTimers.forEach(t => clearTimeout(t));
+    this._subRetryTimers.clear();
     this.auth = false; this.loggedIn = false; this.connected = false;
     this._setMwsState('idle');
   }

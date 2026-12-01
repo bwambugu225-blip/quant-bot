@@ -90,3 +90,35 @@ test('resetSession clears the book and stats', () => {
   assert.equal(terminal.pnl, 0);
   assert.equal(terminal.trades, 0);
 });
+
+
+test('placeMultiplier sends a MULTUP proposal with leverage and no barrier', () => {
+  const { terminal, client } = makeTerminal();
+  terminal.setSymbol('frxEURUSD');
+  terminal.accounts = [{ account: 'VRTC1', currency: 'KES' }];
+  assert.equal(terminal.placeMultiplier({ side: 'up', stake: 130, multiplier: 200 }), true);
+  const p = client.lastProposal();
+  assert.equal(p.contract_type, 'MULTUP');
+  assert.equal(p.underlying_symbol, 'frxEURUSD');
+  assert.equal(p.amount, 130);
+  assert.equal(p.multiplier, '200');
+  assert.equal(p.barrier, undefined);
+  assert.equal(p.duration, undefined);
+  assert.equal(p.currency, 'KES');
+});
+
+test('multiplier buy creates a closeable position and closePosition sends a market sell', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  assert.equal(terminal.placeMultiplier({ side: 'down', stake: 2, multiplier: 100 }), true);
+  assert.equal(terminal.lastOrder.contract, 'MULTDOWN');
+  assert.equal(terminal.positions.length, 1);
+  assert.equal(terminal.positions[0].kind, 'multiplier');
+  assert.equal(terminal.positions[0].contractType, 'MULTDOWN');
+  assert.equal(terminal.positions[0].multiplier, 100);
+  const id = terminal.positions[0].id;
+  assert.equal(terminal.closePosition(id), true);
+  const sell = client.sent.find(s => s.sell === id);
+  assert.ok(sell);
+  assert.equal(sell.price, 0);
+});

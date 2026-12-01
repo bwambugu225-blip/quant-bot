@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzePriceAction, findSwings, findFVG } from '../src/lib/priceAction.js';
+import { analyzePriceAction, findSwings, findFVG, labelSwings } from '../src/lib/priceAction.js';
 
 const bar = (i, open, close, wick = 0.12) => ({
   epoch: i, open, close, high: Math.max(open, close) + wick, low: Math.min(open, close) - wick,
@@ -79,4 +79,33 @@ test('a fair-value gap is found between an impulse and its two neighbours', () =
   assert.ok(fvg);
   assert.equal(fvg.kind, 'demand');
   assert.ok(fvg.lo < fvg.hi);
+});
+
+
+test('confirmed swings carry HH/HL/LH/LL labels for the chart', () => {
+  const marks = labelSwings(
+    [{ i: 1, price: 10 }, { i: 3, price: 12 }, { i: 5, price: 11 }],
+    [{ i: 2, price: 5 }, { i: 4, price: 6 }, { i: 6, price: 4 }],
+  );
+  assert.deepEqual(marks.map(m => m.label), ['H', 'L', 'HH', 'HL', 'LH', 'LL']);
+  marks.forEach(m => {
+    assert.ok(Number.isFinite(m.price));
+    assert.ok(m.kind === 'high' || m.kind === 'low');
+  });
+  const tape = trendPullback();
+  const pa = analyzePriceAction(tape, { pip: 2 });
+  const { highs, lows } = findSwings(tape, 3, 180);
+  assert.deepEqual(pa.swings, labelSwings(highs, lows));
+});
+
+test('break and change-of-character events carry a chart-ready level', () => {
+  const pa = analyzePriceAction(trendPullback(), { pip: 2 });
+  if (pa.bos) {
+    assert.ok(Number.isFinite(pa.bos.level));
+    assert.ok(pa.bos.dir === 'up' || pa.bos.dir === 'down');
+  }
+  if (pa.choch) {
+    assert.ok(Number.isFinite(pa.choch.level));
+    assert.ok(pa.choch.dir === 'up' || pa.choch.dir === 'down');
+  }
 });

@@ -53,6 +53,21 @@ export function findFVG(candles, dir = null, span = 80) {
   return null;
 }
 
+// Turn confirmed pivots into chart labels. A high above the prior high is a
+// higher high (HH); one below it is a lower high (LH). Lows read the same way
+// but inverted, so together the labels expose the live structure without a
+// repainting line.
+export function labelSwings(highs, lows) {
+  const marks = highs.map((h, i) => {
+    const prev = highs[i - 1];
+    return { i: h.i, price: h.price, kind: 'high', label: !prev ? 'H' : h.price > prev.price ? 'HH' : 'LH' };
+  }).concat(lows.map((l, i) => {
+    const prev = lows[i - 1];
+    return { i: l.i, price: l.price, kind: 'low', label: !prev ? 'L' : l.price > prev.price ? 'HL' : 'LL' };
+  }));
+  return marks.sort((a, b) => a.i - b.i).slice(-14);
+}
+
 function candleShape(c) {
   const range = Math.max(1e-12, c.high - c.low);
   const body = Math.abs(c.close - c.open);
@@ -67,7 +82,7 @@ export function analyzePriceAction(candles, opts = {}) {
     state: 'wait', bias: null, structure: 'unknown', phase: 'unknown', quality: 0,
     reason: 'Warming up — waiting for enough closed bars.', confirmations: [],
     extension: 0, atr: null, ema20: null, ema50: null, rsi: null,
-    swingHigh: null, swingLow: null, zone: null, fvg: null, entry: null, stop: null, target: null,
+    swingHigh: null, swingLow: null, swings: [], zone: null, fvg: null, entry: null, stop: null, target: null,
     bos: null, choch: null, atSupport: false, atResistance: false,
   };
   if (!Array.isArray(candles) || candles.length < (opts.minBars ?? 45)) return empty;
@@ -97,12 +112,12 @@ export function analyzePriceAction(candles, opts = {}) {
 
   const bosUp = sh ? px > sh.price : false;
   const bosDown = sl ? px < sl.price : false;
-  const bos = bosUp ? { dir: 'up', level: sh.price, bars: n - 1 - sh.i }
-    : bosDown ? { dir: 'down', level: sl.price, bars: n - 1 - sl.i } : null;
+  const bos = bosUp ? { dir: 'up', level: sh.price, bars: n - 1 - sh.i, at: n - 1 }
+    : bosDown ? { dir: 'down', level: sl.price, bars: n - 1 - sl.i, at: n - 1 } : null;
   // A change of character is the first close through the swing that opposed the
   // prior leg. It is a warning, not an entry.
-  const choch = structure === 'down' && bosUp ? { dir: 'up', level: sh.price }
-    : structure === 'up' && bosDown ? { dir: 'down', level: sl.price } : null;
+  const choch = structure === 'down' && bosUp ? { dir: 'up', level: sh.price, at: n - 1 }
+    : structure === 'up' && bosDown ? { dir: 'down', level: sl.price, at: n - 1 } : null;
 
   const ext = (px - e20) / atr;
   const extAbs = Math.abs(ext);
@@ -246,7 +261,7 @@ export function analyzePriceAction(candles, opts = {}) {
   return {
     state, bias, structure, phase: nearValue ? 'pullback' : extAbs > 1.5 ? 'extended' : 'trend',
     quality, reason, confirmations: conf, extension: +ext.toFixed(2), atr, ema20: e20, ema50: e50, rsi,
-    swingHigh: sh?.price ?? null, swingLow: sl?.price ?? null,
+    swingHigh: sh?.price ?? null, swingLow: sl?.price ?? null, swings: labelSwings(highs, lows),
     zone, fvg, entry, stop, target, bos, choch, atSupport, atResistance,
     price: px,
   };

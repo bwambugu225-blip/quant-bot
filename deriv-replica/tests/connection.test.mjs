@@ -122,3 +122,24 @@ test('close() stops the reconnect loop', async () => {
     assert.equal(c.marketHealth().state, 'idle');
   });
 });
+
+
+test('more than 40 market subscriptions spill onto a second public socket', async () => {
+  await withStub(async () => {
+    const { DerivClient } = await import('../src/lib/derivClient.js');
+    const c = new DerivClient();
+    c.connectMarket();
+    await flush();
+    const symbols = Array.from({ length: 61 }, (_, i) => `SYM${i}`);
+    c.subscribeMarket(symbols, 'mws');
+    await flush();
+    await flush();
+    assert.equal(StubWS.instances.length, 2, 'an overflow socket was opened');
+    const sent = StubWS.instances.map(ws => ws.sent.map(raw => JSON.parse(raw)).filter(m => m.ticks_history));
+    assert.equal(sent[0].length, 40);
+    assert.equal(sent[1].length, 21);
+    const all = [...sent[0], ...sent[1]].map(m => m.ticks_history);
+    assert.equal(new Set(all).size, 61, 'every market is subscribed exactly once');
+    c.close();
+  });
+});

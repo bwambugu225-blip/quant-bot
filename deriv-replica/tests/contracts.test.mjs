@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TOUCH_SIDES, TOUCH_UNITS, touchContract, deriveBarrier, distanceInPrice, priceInPoints,
-  barrierFromPercent, percentFromBarrier, buildTouchProposal,
+  barrierFromPercent, percentFromBarrier, buildTouchProposal, buildMultiplierProposal,
+  multiplierContract, MULTIPLIER_SIDES, TRADE_MODES,
 } from '../src/lib/contracts.js';
 
 test('the touch family maps to the Deriv contract types', () => {
@@ -48,4 +49,25 @@ test('buildTouchProposal carries the barrier, duration and stake', () => {
   assert.equal(p.barrier, '999.5');
   assert.equal(p.currency, 'USD');
   assert.equal(p.basis, 'stake');
+});
+
+
+test('the multiplier family maps sides to MULTUP / MULTDOWN', () => {
+  assert.deepEqual(MULTIPLIER_SIDES.map(s => s.contract), ['MULTUP', 'MULTDOWN']);
+  assert.equal(multiplierContract('up'), 'MULTUP');
+  assert.equal(multiplierContract('down'), 'MULTDOWN');
+  assert.equal(multiplierContract('nonsense'), 'MULTUP');
+  assert.deepEqual(TRADE_MODES.map(m => m.id), ['touch', 'multiplier']);
+});
+
+test('buildMultiplierProposal carries leverage and no expiry fields', () => {
+  const p = buildMultiplierProposal({ side: 'down', stake: 2, multiplier: 200, symbol: 'frxEURUSD', currency: 'USD' });
+  assert.equal(p.contract_type, 'MULTDOWN');
+  assert.equal(p.underlying_symbol, 'frxEURUSD');
+  assert.equal(p.amount, 2);
+  assert.equal(p.basis, 'stake');
+  assert.equal(p.currency, 'USD');
+  assert.equal(p.multiplier, '200');
+  assert.equal(p.duration, undefined);
+  assert.equal(p.barrier, undefined);
 });

@@ -61,6 +61,7 @@ export default function Chart({
   onRemoveStudy, onRemoveOverlay, drawings = [], onAddDrawing, onClearDrawings,
   tool = 'cursor', barrier = null, pickBarrier = false, onPickPrice,
   insight = null, setup = null, showInsight = true, onApplyPlay, onBarrierChange = null,
+  fullscreen = false, onToggleFullscreen = null,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
@@ -413,7 +414,7 @@ export default function Chart({
             {view.map((k, i) => {
               const v = k.volume ?? k.ticks ?? 0;
               const bw = Math.max(1, (geom.plotW / view.length) * 0.6);
-              return <rect key={`vol${i}`} x={geom.x(i) - bw / 2} y={geom.volY(v)} width={bw} height={geom.padT + geom.mainH - geom.volY(v)} fill={k.close >= k.open ? 'var(--up)' : 'var(--down)'} opacity="0.14" />;
+              return <rect key={`vol${i}`} x={geom.x(i) - bw / 2} y={geom.volY(v)} width={bw} height={geom.padT + geom.mainH - geom.volY(v)} fill={k.close >= k.open ? 'var(--up)' : 'var(--down)'} opacity="0.28" />;
             })}
 
             {mode === 'line' || mode === 'area' ? (
@@ -482,14 +483,55 @@ export default function Chart({
               );
             })()}
 
+            {showInsight && setup?.swings?.map((m, mi) => {
+              const vi = m.i - start;
+              if (vi < 0 || vi >= view.length || !isNum(m.price)) return null;
+              const xx = geom.x(vi);
+              const yy = geom.y(m.price);
+              if (yy < geom.padT || yy > geom.padT + geom.mainH) return null;
+              const high = m.kind === 'high';
+              return (
+                <g key={`swing${mi}`}>
+                  <circle cx={xx} cy={yy} r="2.1" fill={high ? 'var(--down)' : 'var(--up)'} opacity="0.9" />
+                  <text x={xx} y={high ? yy - 6 : yy + 12} textAnchor="middle" fill={high ? 'var(--down)' : 'var(--up)'} fontSize="8" fontWeight="700" fontFamily="var(--mono)" opacity="0.9">{m.label}</text>
+                </g>
+              );
+            })}
+
+            {showInsight && setup?.bos && isNum(setup.bos.level) && (() => {
+              const by = geom.y(setup.bos.level);
+              if (by < geom.padT || by > geom.padT + geom.mainH) return null;
+              const up = setup.bos.dir === 'up';
+              return (
+                <g>
+                  <line x1={geom.padL} x2={w - geom.padR} y1={by} y2={by} stroke="var(--accent)" strokeWidth="1" strokeDasharray="8 4" opacity="0.65" />
+                  <text x={geom.padL + geom.plotW * 0.72} y={up ? by - 5 : by + 12} textAnchor="middle" fill="var(--accent)" fontSize="8.5" fontWeight="800" fontFamily="var(--mono)">BOS {up ? '↑' : '↓'} {Number(setup.bos.level).toFixed(dp)}</text>
+                </g>
+              );
+            })()}
+
+            {showInsight && setup?.choch && isNum(setup.choch.level) && (() => {
+              const cy = geom.y(setup.choch.level);
+              if (cy < geom.padT || cy > geom.padT + geom.mainH) return null;
+              const up = setup.choch.dir === 'up';
+              return (
+                <g>
+                  <line x1={geom.padL} x2={w - geom.padR} y1={cy} y2={cy} stroke="var(--gold)" strokeWidth="1.1" strokeDasharray="2 4" opacity="0.8" />
+                  <text x={geom.padL + 4} y={up ? cy - 5 : cy + 12} fill="var(--gold)" fontSize="8.5" fontWeight="800" fontFamily="var(--mono)">CHoCH {up ? '↑' : '↓'} {Number(setup.choch.level).toFixed(dp)}</text>
+                </g>
+              );
+            })()}
+
             {showInsight && insight?.levels && [['resistance', 'RES', 'var(--down)'], ['support', 'SUP', 'var(--up)']].map(([side, tag, color]) => {
               const v = insight.levels[side];
               if (!isNum(v) || v < geom.lo || v > geom.hi) return null;
               const yy = geom.y(v);
               return (
                 <g key={`ai-${side}`}>
-                  <line x1={geom.padL} x2={w - geom.padR} y1={yy} y2={yy} stroke={color} strokeWidth="1" strokeDasharray="1 4" opacity="0.55" />
-                  <text x={w - geom.padR - 6} y={side === 'resistance' ? yy - 4 : yy + 11} textAnchor="end" fill={color} fontSize="9" fontWeight="700" fontFamily="var(--mono)" opacity="0.9">{tag} {v.toFixed(dp)}</text>
+                  <line x1={geom.padL} x2={w - geom.padR} y1={yy} y2={yy} stroke={color} strokeWidth="1" strokeDasharray="1 4" opacity="0.62" />
+                  <rect x={geom.padL} y={yy - 7} width={18} height={14} rx={2} fill={color} opacity="0.18" />
+                  <text x={geom.padL + 5} y={yy + 3} fill={color} fontSize="8" fontWeight="800" fontFamily="var(--mono)">{side === 'resistance' ? 'R' : 'S'}</text>
+                  <text x={geom.padL + 23} y={yy + 3} fill={color} fontSize="9" fontWeight="700" fontFamily="var(--mono)" opacity="0.9">{tag} {v.toFixed(dp)}</text>
                 </g>
               );
             })}
@@ -628,6 +670,13 @@ export default function Chart({
                     <span>{setup.structure === 'up' ? 'Uptrend' : setup.structure === 'down' ? 'Downtrend' : 'Range'} structure · {setup.quality}% setup</span>
                   </div>
                   <div className="ai-setup__reason">{setup.reason}</div>
+                  {(setup.bos || setup.choch) && (
+                    <div className="ai-structure">
+                      <span>STRUCTURE</span>
+                      {setup.bos && <b className="is-up">BOS {setup.bos.dir === 'up' ? '↑' : '↓'} {Number(setup.bos.level).toFixed(dp)}</b>}
+                      {setup.choch && <b className="is-choch">CHoCH {setup.choch.dir === 'up' ? '↑' : '↓'} {Number(setup.choch.level).toFixed(dp)}</b>}
+                    </div>
+                  )}
                   {setup.state === 'confirmed' && (
                     <div className="ai-setup__levels">
                       <span>TGT <b>{Number(setup.target).toFixed(dp)}</b></span>
@@ -675,10 +724,11 @@ export default function Chart({
         <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(1)}>+</button>
         <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(-1)}>−</button>
         <button type="button" title="Reset view" aria-label="Reset view" onClick={reset}>⟲</button>
+        {onToggleFullscreen && <button type="button" title={fullscreen ? 'Exit full screen' : 'Full screen chart'} aria-label={fullscreen ? 'Exit full screen' : 'Full screen chart'} onClick={onToggleFullscreen}>{fullscreen ? '⤡' : '⛶'}</button>}
         {onClearDrawings && drawings.length > 0 && <button type="button" title="Clear drawings" aria-label="Clear drawings" onClick={onClearDrawings}>⌫</button>}
       </div>
 
-      <div className="chart-note">{view.length} bars · {follow ? 'live' : 'history'} · {pickBarrier ? 'click to set barrier' : drawingMode ? 'click to draw' : 'vol overlay'}</div>
+      <div className="chart-note">{view.length} bars · {follow ? 'live' : 'history'} · {pickBarrier ? 'click to set barrier' : drawingMode ? 'click to draw' : 'move volume Σ|Δ|'}</div>
       <div className="chart-hint">drag · wheel · dbl-click reset</div>
     </div>
   );

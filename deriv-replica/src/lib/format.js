@@ -15,6 +15,7 @@ export const USD_KES = 130;
 // The venue's minimum stake, and the terminal's default everywhere a stake is
 // entered. Quoted in the account's own currency.
 export const DEFAULT_STAKE = 0.35;
+export const MULTIPLIER_MIN_STAKE = 1;
 
 export function addComma(value, decimals = 2) {
   return Number(value || 0).toLocaleString('en-US', {
@@ -42,9 +43,11 @@ export function roundMoney(v, currency = CURRENCY) {
   return +(Number(v) || 0).toFixed(currency === 'KES' ? 2 : 2);
 }
 
-// The venue minimum is 0.35 USD; a KES account needs the shilling equivalent.
-export function venueMin(currency = 'USD') {
-  return currency === 'KES' ? roundMoney(convert(DEFAULT_STAKE, 'USD', 'KES')) : DEFAULT_STAKE;
+// Touch starts at 0.35 USD; Multipliers at 1 USD. KES accounts use the
+// shilling equivalent at the desk's conversion rate.
+export function venueMin(currency = 'USD', mode = 'touch') {
+  const usd = mode === 'multiplier' ? MULTIPLIER_MIN_STAKE : DEFAULT_STAKE;
+  return currency === 'KES' ? roundMoney(convert(usd, 'USD', 'KES')) : usd;
 }
 
 // Format an amount that is already denominated in KES. The sign, if negative,

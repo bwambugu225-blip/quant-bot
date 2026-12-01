@@ -6,7 +6,7 @@
 // in 5,000-tick pages, and folds the same buffers into candle series, so the
 // last candle of each timeframe updates in place and a new one opens on the
 // timeframe boundary.
-import { SYMBOLS, tickSeconds } from './symbols.js';
+import { SYMBOLS } from './symbols.js';
 import { tickMoves, moveUnit, tickVolume, tickVolumes } from './volume.js';
 
 export { SYMBOLS };
@@ -56,7 +56,7 @@ export const TICK_BAR_SIZES = [10, 25, 50, 100, 200];
 export function bucketTicksByCount(times, prices, size, sym) {
   const n = Math.min(times.length, prices.length);
   const candles = [];
-  const vols = tickVolumes(prices.slice(0, n), times.slice(0, n), sym);
+  const vols = tickVolumes(prices.slice(0, n), sym);
   let cur = null;
   let count = 0;
   for (let i = 0; i < n; i++) {
@@ -86,13 +86,13 @@ export function bucketTicksByCount(times, prices, size, sym) {
 // that bucket start, so aggregation is stable regardless of tick density.
 //
 // `volume` is calculated volume (see volume.js), not a tick count: a candle's
-// volume is the sum of its ticks' move-weighted activity, so a bar built from
+// volume is the sum of its ticks' move volume (|Δprice| / typicalMove), so a bar built from
 // small moves carries less than one built from the same number of large moves.
 // `ticks` stays the raw count so the two are always separately visible.
 export function bucketTicks(times, prices, sec, sym) {
   const len = Math.min(times.length, prices.length);
   const candles = [];
-  const vols = tickVolumes(prices.slice(0, len), times.slice(0, len), sym);
+  const vols = tickVolumes(prices.slice(0, len), sym);
   let cur = null;
   for (let i = 0; i < len; i++) {
     const t = Math.floor(+times[i]);
@@ -148,13 +148,11 @@ export class MarketStore {
     s.unitAt = s.prices.length;
   }
 
-  // Calculated volume for the newest tick, given the previous price and time.
-  _liveVolume(s, sym, p, t) {
-    const cadence = tickSeconds(sym);
-    if (s.last == null || s.unit == null) return { volume: 0, activity: 1 };
-    const dt = s.lastEpoch != null ? t - s.lastEpoch : cadence;
-    const move = Math.abs(p - s.last);
-    return { volume: tickVolume(move, dt, s.unit, cadence), activity: Math.max(1, dt / cadence) };
+  // Move volume for the newest tick, measured against the symbol's current
+  // typical move. The first tick has no predecessor and carries no volume.
+  _liveVolume(s, sym, p) {
+    if (s.last == null || s.unit == null) return 0;
+    return tickVolume(Math.abs(p - s.last), s.unit);
   }
 
   setTimeframe(tf) {
@@ -201,7 +199,7 @@ export class MarketStore {
     // Measure the tick before `s.last` moves on. The unit is refreshed
     // periodically so a shift in volatility is tracked without a median per tick.
     if (s.unit == null || s.prices.length - s.unitAt >= 250) this._refreshUnit(s, sym);
-    const { volume, activity } = this._liveVolume(s, sym, p, t);
+    const volume = this._liveVolume(s, sym, p);
     s.times.push(t);
     s.prices.push(p);
     if (s.times.length > MAX_TICKS) { s.times.shift(); s.prices.shift(); }
@@ -220,9 +218,8 @@ export class MarketStore {
         last.close = p;
         last.ticks++;
         last.volume += volume;
-        last.activity += activity;
       } else {
-        arr.push({ epoch: start, open: p, high: p, low: p, close: p, ticks: 1, volume, activity });
+        arr.push({ epoch: start, open: p, high: p, low: p, close: p, ticks: 1, volume });
         if (arr.length > MAX_CANDLES) arr.shift();
       }
     });
@@ -235,9 +232,8 @@ export class MarketStore {
         last.close = p;
         last.ticks++;
         last.volume += volume;
-        last.activity += activity;
       } else {
-        arr.push({ epoch: t, open: p, high: p, low: p, close: p, ticks: 1, volume, activity });
+        arr.push({ epoch: t, open: p, high: p, low: p, close: p, ticks: 1, volume });
         if (arr.length > MAX_CANDLES) arr.shift();
       }
     });
