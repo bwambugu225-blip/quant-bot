@@ -36,7 +36,8 @@ next tick.
   with their price. The AI card repeats the structure read.
 - **Full-screen chart + one-click trades.** `⛶` hides the shell and shows the
   chart, AI read and one-click execution. Touch / No Touch quotes 1m–1h on
-  synthetics, 1d–30d on forex/commodities and 7d–90d on indices; Multipliers show
+  synthetics (2m minimum), 1d–30d on forex/commodities and 7d–90d on indices;
+  Multipliers show
   live commission and leverage. Both share the desk's barrier, stake and mode;
   `Esc` or `EXIT ⤡` returns.
 - **Collapsible multi-asset watch.** Searchable, grouped into Forex,

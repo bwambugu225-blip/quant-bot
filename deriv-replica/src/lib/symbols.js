@@ -148,7 +148,8 @@ export function multiplierPresets(sym) {
 // duration the venue will reject.
 export function touchPresets(sym) {
   return TOUCH_PRESETS_BY_GROUP[symbolInfo(sym).group]
-    || [[1, 'm', '1m'], [3, 'm', '3m'], [5, 'm', '5m'], [15, 'm', '15m'], [1, 'h', '1h']];
+    // Deriv's synthetic intraday Touch contracts start at 2m; 1m is rejected.
+    || [[2, 'm', '2m'], [3, 'm', '3m'], [5, 'm', '5m'], [15, 'm', '15m'], [1, 'h', '1h']];
 }
 
 export function defaultSymbol() {

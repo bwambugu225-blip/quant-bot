@@ -62,7 +62,7 @@ src/
   Multipliers, stock indices list Touch only, and crypto lists Multipliers only.
 - `multiplierPresets(sym)` is the venue ladder per family (`50…500` on
   synthetics, `100…800` elsewhere) and `touchPresets(sym)` is the expiry ladder
-  (`1m…1h` synthetics; `1d…30d` forex/commodities; `7d…90d` indices). The
+  (`2m…1h` synthetics; `1d…30d` forex/commodities; `7d…90d` indices). The
   presets mirror what `contracts_for` publishes so the desk does not quote a
   duration or leverage the venue rejects.
 - `contracts.js` builds both proposals. Touch carries barrier + duration;

@@ -35,7 +35,7 @@ test('contract modes follow what each venue family lists', () => {
 test('multiplier ladders and touch expiries match the asset class', () => {
   assert.deepEqual(multiplierPresets('R_75'), [50, 100, 200, 300, 500]);
   assert.deepEqual(multiplierPresets('frxEURUSD'), [100, 200, 300, 500, 800]);
-  assert.deepEqual(touchPresets('R_75')[0], [1, 'm', '1m']);
+  assert.deepEqual(touchPresets('R_75')[0], [2, 'm', '2m']);
   assert.deepEqual(touchPresets('frxEURUSD')[0], [1, 'd', '1d']);
   assert.deepEqual(touchPresets('frxXAUUSD')[0], [1, 'd', '1d']);
   assert.deepEqual(touchPresets('OTC_SPC')[0], [7, 'd', '7d']);
