@@ -12,6 +12,7 @@
 //     /trading/v1/options/accounts/{id}/otp (…/ws/real or …/ws/demo).
 // The legacy ws.derivws.com/websockets/v3 endpoint is kept only as a fallback.
 import { onTick } from './ticker.js';
+import { HISTORY_PAGE } from './marketStore.js';
 
 const PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public';
 const WS_BASE = 'wss://ws.derivws.com/websockets/v3';
@@ -480,7 +481,7 @@ export class DerivClient {
 
   subscribeMarket(symbols, socket = 'both') {
     const msg = sym => ({
-      ticks_history: sym, end: 'latest', count: 1000, style: 'ticks', subscribe: 1,
+      ticks_history: sym, end: 'latest', count: HISTORY_PAGE, style: 'ticks', subscribe: 1,
     });
     if ((socket === 'both' || socket === 'ws') && this.ws && this.ws.readyState === WebSocket.OPEN) {
       symbols.forEach(s => this.send(msg(typeof s === 'string' ? s : s.sym)));
@@ -488,7 +489,20 @@ export class DerivClient {
     if ((socket === 'both' || socket === 'mws') && this.mws && this.mws.readyState === WebSocket.OPEN) {
       symbols.forEach(s => this._sendOn(this.mws, msg(typeof s === 'string' ? s : s.sym)));
     }
-    this.emit('log', { t: `[SUB] ${symbols.length} markets · 1000 ticks`, k: 'i' });
+    this.emit('log', { t: `[SUB] ${symbols.length} markets · ${HISTORY_PAGE}-tick pages`, k: 'i' });
+  }
+
+  // A non-streaming page ending just before `end`. The terminal asks for the
+  // second half of the 10k import once the first page has landed.
+  requestOlderHistory(symbol, end, count = HISTORY_PAGE) {
+    const socket = this._chartSocket();
+    if (!socket) return null;
+    const id = this.nextId();
+    this._sendOn(socket, {
+      ticks_history: symbol, end: Math.floor(+end), count: Math.max(1, Math.min(HISTORY_PAGE, +count || HISTORY_PAGE)),
+      style: 'ticks', req_id: id,
+    });
+    return id;
   }
 
   send(obj) {

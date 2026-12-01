@@ -60,7 +60,7 @@ export default function Chart({
   candles, symbol, mode = 'candles', overlays = [], studies = [],
   onRemoveStudy, onRemoveOverlay, drawings = [], onAddDrawing, onClearDrawings,
   tool = 'cursor', barrier = null, pickBarrier = false, onPickPrice,
-  insight = null, showInsight = true, onApplyPlay,
+  insight = null, setup = null, showInsight = true, onApplyPlay, onBarrierChange = null,
 }) {
   const wrapRef = React.useRef(null);
   const { w, h } = useSize(wrapRef);
@@ -71,6 +71,8 @@ export default function Chart({
   const [follow, setFollow] = React.useState(true);
   const [endIdx, setEndIdx] = React.useState(0);
   const [panning, setPanning] = React.useState(false);
+  const [barrierDragging, setBarrierDragging] = React.useState(false);
+  const barrierDragRef = React.useRef(false);
   const [pendingTrend, setPendingTrend] = React.useState(null);
   const dragRef = React.useRef(null);
   const pinchRef = React.useRef(null);
@@ -234,6 +236,32 @@ export default function Chart({
 
   const drawingMode = tool === 'hline' || tool === 'trend';
 
+  const startBarrierDrag = e => {
+    if (!onBarrierChange) return;
+    e.stopPropagation();
+    e.preventDefault();
+    barrierDragRef.current = true;
+    setBarrierDragging(true);
+    if (e.currentTarget.setPointerCapture && e.pointerId != null) {
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    }
+  };
+  const moveBarrierDrag = e => {
+    if (!barrierDragRef.current) return;
+    e.stopPropagation();
+    const p = priceAt(e.clientY);
+    if (p != null) onBarrierChange?.(p);
+  };
+  const endBarrierDrag = e => {
+    if (!barrierDragRef.current) return;
+    e.stopPropagation();
+    barrierDragRef.current = false;
+    setBarrierDragging(false);
+    if (e.currentTarget.releasePointerCapture && e.pointerId != null) {
+      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    }
+  };
+
   const onDown = e => {
     if (!geom || (e.button != null && e.button !== 0)) return;
     if (e.target && e.target.closest && e.target.closest('.chart-tools, .chart-legend, .ai-card')) return;
@@ -336,7 +364,7 @@ export default function Chart({
     ? { x1: geom.xEpoch(pendingTrend.epoch), y1: geom.y(pendingTrend.price), x2: cursor.x - wrapRef.current.getBoundingClientRect().left, y2: cursor.y - wrapRef.current.getBoundingClientRect().top }
     : null;
 
-  const wrapperClass = `chartwrap${panning ? ' is-panning' : ''}${drawingMode ? ' is-drawing' : ''}${pickBarrier ? ' is-picking' : ''}`;
+  const wrapperClass = `chartwrap${panning ? ' is-panning' : ''}${drawingMode ? ' is-drawing' : ''}${pickBarrier ? ' is-picking' : ''}${barrierDragging ? ' is-barrier-drag' : ''}`;
   const showBarrier = barrier != null && geom && Number.isFinite(+barrier);
 
   return (
@@ -424,6 +452,36 @@ export default function Chart({
               <path key={`ms${si}-${oi}`} d={geom.slicedPath(o.full)} fill="none" stroke={STUDY_COLORS[(si * 2 + oi) % STUDY_COLORS.length]} strokeWidth="1.2" opacity="0.92" />
             )))}
 
+            {showInsight && setup?.zone && setup.state !== 'wait' && (() => {
+              const z = setup.zone;
+              if (!isNum(z.hi) || !isNum(z.lo)) return null;
+              const y1 = geom.y(z.hi);
+              const y2 = geom.y(z.lo);
+              const top = Math.max(geom.padT, Math.min(y1, y2));
+              const bottom = Math.min(geom.padT + geom.mainH, Math.max(y1, y2));
+              if (bottom - top < 1) return null;
+              const x0 = geom.x(Math.max(0, view.length - 42));
+              const supply = z.kind === 'supply';
+              return (
+                <g>
+                  <rect x={x0} y={top} width={w - geom.padR - x0} height={bottom - top} fill={supply ? 'var(--down)' : 'var(--up)'} opacity="0.07" />
+                  <line x1={x0} x2={w - geom.padR} y1={top} y2={top} stroke={supply ? 'var(--down)' : 'var(--up)'} strokeWidth="0.8" strokeDasharray="2 5" opacity="0.4" />
+                  <text x={x0 + 4} y={top + 9} fill={supply ? 'var(--down)' : 'var(--up)'} fontSize="8" fontWeight="700" fontFamily="var(--mono)" opacity="0.55">{supply ? 'SUPPLY' : 'DEMAND'}</text>
+                </g>
+              );
+            })()}
+
+            {showInsight && setup?.state === 'confirmed' && isNum(setup.target) && (() => {
+              const ty = geom.y(setup.target);
+              if (ty < geom.padT || ty > geom.padT + geom.mainH) return null;
+              return (
+                <g>
+                  <line x1={geom.padL} x2={w - geom.padR} y1={ty} y2={ty} stroke="var(--accent)" strokeWidth="1" strokeDasharray="5 4" opacity="0.6" />
+                  <text x={w - geom.padR - 6} y={ty - 4} textAnchor="end" fill="var(--accent)" fontSize="8.5" fontWeight="700" fontFamily="var(--mono)" opacity="0.85">TGT {Number(setup.target).toFixed(dp)}</text>
+                </g>
+              );
+            })()}
+
             {showInsight && insight?.levels && [['resistance', 'RES', 'var(--down)'], ['support', 'SUP', 'var(--up)']].map(([side, tag, color]) => {
               const v = insight.levels[side];
               if (!isNum(v) || v < geom.lo || v > geom.hi) return null;
@@ -464,8 +522,24 @@ export default function Chart({
             return (
               <g>
                 <line x1={geom.padL} x2={w - geom.padR} y1={y} y2={y} stroke="var(--gold)" strokeWidth="1.2" strokeDasharray="2 3" />
-                <rect x={tagX} y={tagY - 8} width={120} height={15} rx={2} fill="var(--gold)" />
-                <text x={tagX + 6} y={tagY + 3} fill="#1a1405" fontSize="9" fontWeight="700" fontFamily="var(--mono)">{tag}</text>
+                <rect
+                  x={geom.padL} y={y - 7} width={geom.plotW} height={14} fill="transparent"
+                  style={{ cursor: 'ns-resize' }} pointerEvents="all"
+                  onPointerDown={startBarrierDrag} onPointerMove={moveBarrierDrag}
+                  onPointerUp={endBarrierDrag} onPointerCancel={endBarrierDrag}
+                >
+                  <title>Drag to move the barrier and lock a target</title>
+                </rect>
+                <rect
+                  x={tagX} y={tagY - 8} width={120} height={15} rx={2} fill="var(--gold)"
+                  style={{ cursor: 'ns-resize' }}
+                  onPointerDown={startBarrierDrag} onPointerMove={moveBarrierDrag}
+                  onPointerUp={endBarrierDrag} onPointerCancel={endBarrierDrag}
+                >
+                  <title>Drag to move the barrier and lock a target</title>
+                </rect>
+                <text x={tagX + 6} y={tagY + 3} fill="#1a1405" fontSize="9" fontWeight="700" fontFamily="var(--mono)" pointerEvents="none">{tag}</text>
+                <text x={tagX + 108} y={tagY + 3} fill="#1a1405" fontSize="9" fontWeight="700" fontFamily="var(--mono)" pointerEvents="none">⇕</text>
               </g>
             );
           })()}
@@ -547,6 +621,21 @@ export default function Chart({
                 ))}
               </div>
               <div className="ai-card__note">{insight.note}</div>
+              {setup && (
+                <div className={`ai-setup is-${setup.state}`}>
+                  <div className="ai-setup__head">
+                    <span className={`setup-badge is-${setup.state}`}>{setup.state === 'confirmed' ? (setup.bias === 'up' ? 'LONG' : 'SHORT') : setup.state.toUpperCase()}</span>
+                    <span>{setup.structure === 'up' ? 'Uptrend' : setup.structure === 'down' ? 'Downtrend' : 'Range'} structure · {setup.quality}% setup</span>
+                  </div>
+                  <div className="ai-setup__reason">{setup.reason}</div>
+                  {setup.state === 'confirmed' && (
+                    <div className="ai-setup__levels">
+                      <span>TGT <b>{Number(setup.target).toFixed(dp)}</b></span>
+                      <span>STP <b>{Number(setup.stop).toFixed(dp)}</b></span>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="ai-card__play">
                 <span>PLAY</span>{insight.play.text}
                 {onApplyPlay && (

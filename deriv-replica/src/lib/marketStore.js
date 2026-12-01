@@ -1,10 +1,11 @@
 // Market data store.
 //
-// Imports a 1000-tick history per symbol from Deriv's `ticks_history` stream and
+// Imports a 10,000-tick history per symbol from Deriv's `ticks_history` stream,
 // aggregates it into time-based candles across every supported timeframe:
 // 5s / 10s / 15s / 30s, then 1m through 15m. Live `tick` messages extend the
-// same buffers, so the last candle of each timeframe updates in place and a new
-// one opens on the timeframe boundary.
+// in 5,000-tick pages, and folds the same buffers into candle series, so the
+// last candle of each timeframe updates in place and a new one opens on the
+// timeframe boundary.
 import { SYMBOLS, tickSeconds } from './symbols.js';
 import { tickMoves, moveUnit, tickVolume, tickVolumes } from './volume.js';
 
@@ -36,9 +37,10 @@ export const TIMEFRAMES = [
 export const TF_IDS = TIMEFRAMES.map(t => t.id);
 export const TF_SEC = Object.fromEntries(TIMEFRAMES.map(t => [t.id, t.sec]));
 
-export const IMPORT_TICKS = 1000;
-const MAX_CANDLES = 600;
-const MAX_TICKS = 5000;
+export const IMPORT_TICKS = 10000;
+export const HISTORY_PAGE = 5000;
+const MAX_CANDLES = 1200;
+const MAX_TICKS = 12000;
 
 // Fixed-tick-count bars. Instead of a clock, the bucket closes after `size`
 // ticks, so a bar's width measures market activity rather than elapsed time.
@@ -160,18 +162,23 @@ export class MarketStore {
     this.emit('timeframe', this.selectedTf);
   }
 
-  // Seed a symbol from a `ticks_history` response (1000 ticks) or replace an
-  // existing buffer with a fresher window. Rebuilds every timeframe's candles.
+  // Merge a `ticks_history` page into the symbol's tape. Older pages arrive
+  // after the newest one (10k ticks are paged in 5k chunks), so sort and de-dupe
+  // by epoch instead of replacing the buffer. Rebuilds every timeframe.
   onHistory(sym, times, prices) {
     if (!sym || !times?.length || !prices?.length) return;
     const s = this._sym(sym);
     const n = Math.min(times.length, prices.length);
-    s.times = times.slice(0, n).map(Number);
-    s.prices = prices.slice(0, n).map(Number);
-    if (s.times.length > MAX_TICKS) {
-      s.times = s.times.slice(-MAX_TICKS);
-      s.prices = s.prices.slice(-MAX_TICKS);
+    const byEpoch = new Map();
+    for (let i = 0; i < n; i++) {
+      const t = Math.floor(+times[i]);
+      const p = +prices[i];
+      if (Number.isFinite(t) && Number.isFinite(p)) byEpoch.set(t, p);
     }
+    for (let i = 0; i < s.times.length; i++) byEpoch.set(s.times[i], s.prices[i]);
+    const merged = [...byEpoch.keys()].sort((a, b) => a - b);
+    s.times = merged.slice(-MAX_TICKS);
+    s.prices = s.times.map(t => byEpoch.get(t));
     s.last = s.prices[s.prices.length - 1] ?? null;
     s.lastEpoch = s.times[s.times.length - 1] ?? null;
     s.live = s.prices.slice(-200);

@@ -1,10 +1,11 @@
 import React from 'react';
 import { TOUCH_UNITS, barrierFromPercent, percentFromBarrier } from '../lib/contracts.js';
 import {
-  CURRENCY, DEFAULT_STAKE, stakeLabel, stakeInKes, stakeFromKes, minStakeKes, money, addComma,
+  CURRENCY, DEFAULT_STAKE, stakeLabel, convert, roundMoney, money, addComma, venueMin,
 } from '../lib/format.js';
 import { decimalsFor } from '../lib/symbols.js';
 import { usePayout } from '../lib/usePayout.js';
+import AutoDesk from './AutoDesk.jsx';
 
 // Manual Touch / No Touch desk.
 //
@@ -21,28 +22,54 @@ const DURATION_PRESETS = [
 ];
 
 export default function TradePanel({
-  auth, onLogin, onTrade, client, symbol, price, currency = CURRENCY,
+  auth, onLogin, onTrade, client, symbol, price,
+  accountCurrency = CURRENCY, displayCurrency = CURRENCY,
   barrier, setBarrier, pickBarrier, setPickBarrier,
   positions = [], reports = [], pnl = 0, wins = 0, losses = 0,
+  auto = null, onAuto = () => {}, locked = false, onLock = () => {},
 }) {
   const pip = decimalsFor(symbol);
-  // Deriv does not quote synthetic-index proposals in KES, so the desk quotes
-  // (and sizes) in the venue's pricing currency and presents the result in
-  // shillings. For a USD/EUR account this is the account currency itself.
-  const quoteCurrency = currency === 'KES' ? 'USD' : currency;
+  // Before login there is no account to price against, so quote in USD. Once
+  // authenticated the quote and the order use the account's own currency; the
+  // switcher only changes how the numbers are displayed.
+  const quoteCurrency = auth ? (accountCurrency || 'USD') : (auto?.currency || 'USD');
   const [direction, setDirection] = React.useState('above');
   const [pct, setPct] = React.useState(DEFAULT_PCT);
   const [duration, setDuration] = React.useState(5);
   const [unit, setUnit] = React.useState('m');
-  const [stakeKes, setStakeKes] = React.useState(() => stakeInKes(DEFAULT_STAKE, quoteCurrency));
+  const [stakeQuote, setStakeQuoteState] = React.useState(() => Number(auto?.stake) || DEFAULT_STAKE);
   const [busy, setBusy] = React.useState(false);
+  const [tab, setTab] = React.useState('manual');
 
-  const minKes = minStakeKes(quoteCurrency);
-  const stake = stakeFromKes(stakeKes, quoteCurrency);
+  const stake = stakeQuote;
+  const minQuote = venueMin(quoteCurrency);
+  const stakeShown = roundMoney(convert(stakeQuote, quoteCurrency, displayCurrency), displayCurrency);
+  const minShown = roundMoney(convert(minQuote, quoteCurrency, displayCurrency), displayCurrency);
+  // Manual and auto share one stake; a user change is mirrored into the bot
+  // config so a reload keeps the size the trader last chose.
+  const applyStake = q => { setStakeQuoteState(q); onAuto?.({ stake: q }); };
+  const setStakeFromDisplay = v => applyStake(roundMoney(convert(+v || 0, displayCurrency, quoteCurrency), quoteCurrency));
+  React.useEffect(() => {
+    const q = Number(auto?.stake);
+    if (!Number.isFinite(q) || q <= 0) return;
+    if (Math.abs(q - stakeQuote) > 0.005) setStakeQuoteState(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteCurrency, auto?.stake]);
+  const stakePreset = v => (quoteCurrency === 'KES' ? roundMoney(convert(v, 'USD', 'KES'), 'KES') : v);
+
+  // The quote currency changes when the session restores a non-USD account.
+  React.useEffect(() => {
+    if (stakeQuote < minQuote - 1e-9) setStakeQuoteState(minQuote);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minQuote]);
 
   // Seed the barrier against the first real price for this market.
   React.useEffect(() => {
-    if (barrier == null && Number.isFinite(price)) setBarrier(barrierFromPercent(price, direction, pct, pip));
+    if (barrier == null) onLock(false);
+    if (barrier == null && Number.isFinite(price)) {
+      selfSet.current = true;
+      setBarrier(barrierFromPercent(price, direction, pct, pip));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, barrier == null, price != null]);
 
@@ -55,6 +82,7 @@ export default function TradePanel({
     if (barrier === lastBarrier.current) return;
     lastBarrier.current = barrier;
     if (selfSet.current) { selfSet.current = false; return; }
+    if (barrier == null) { onLock(false); return; }
     if (barrier != null && Number.isFinite(price)) {
       const p = percentFromBarrier(price, barrier);
       if (p != null && p > 0) setPct(+p.toFixed(3));
@@ -63,6 +91,7 @@ export default function TradePanel({
 
   const applyDistance = (nextPct, nextDir = direction) => {
     selfSet.current = true;
+    onLock(false);
     setPct(nextPct);
     setDirection(nextDir);
     if (Number.isFinite(price)) setBarrier(barrierFromPercent(price, nextDir, nextPct, pip));
@@ -80,7 +109,7 @@ export default function TradePanel({
     duration_unit: unit,
     barrier: barrier != null ? String(barrier) : undefined,
   };
-  const deps = [client, symbol, stakeKes, duration, unit, currency, barrier];
+  const deps = [client, symbol, stakeQuote, duration, unit, quoteCurrency, barrier];
   const touchPayout = usePayout(client, barrier != null ? { ...base, contract_type: 'ONETOUCH' } : null, deps);
   const noTouchPayout = usePayout(client, barrier != null ? { ...base, contract_type: 'NOTOUCH' } : null, deps);
 
@@ -94,16 +123,25 @@ export default function TradePanel({
 
   const fmtPx = v => (v == null || !Number.isFinite(+v) ? '—' : Number(v).toFixed(pip));
   const pctOf = v => (v == null || stake <= 0 ? null : (v / stake - 1) * 100);
-  const payoutText = p => (p === undefined ? 'Quoting…' : p == null ? 'No quote' : money(p, quoteCurrency));
+  const payoutText = p => (p === undefined ? 'Quoting…' : p == null ? 'No quote' : money(p, quoteCurrency, displayCurrency));
 
   return (
     <div className="trade">
+      <div className="dock-tabs">
+        <button className={tab === 'manual' ? 'is-on' : ''} onClick={() => setTab('manual')} type="button">Manual</button>
+        <button className={tab === 'auto' ? 'is-on' : ''} onClick={() => setTab('auto')} type="button">
+          AI Auto
+          <span className={`dock-tabs__dot${auto?.enabled ? ' is-on' : ''}`} />
+        </button>
+      </div>
+
+      {tab === 'manual' && (<>
       <div className="quote">
         <div className="quote__k">Spot</div>
         <div className="quote__v">{fmtPx(price)}</div>
         <div className="quote__meta">
           {livePct != null
-            ? <>barrier <b>{fmtPx(barrier)}</b> · {livePct.toFixed(2)}% {effectiveDir}</>
+            ? <>barrier <b>{fmtPx(barrier)}</b> · {livePct.toFixed(2)}% {effectiveDir}{locked && <span className="lock-badge">LOCKED</span>}</>
             : 'waiting for the feed'}
         </div>
       </div>
@@ -172,19 +210,20 @@ export default function TradePanel({
 
       <section className="panel-block">
         <div className="block-head">
-          <span>{stakeLabel()}</span>
-          <span className="block-head__hint">venue minimum {money(minKes, currency)}</span>
+          <span>{stakeLabel('Stake', displayCurrency)}</span>
+          <span className="block-head__hint">venue minimum {money(minQuote, quoteCurrency, displayCurrency)}</span>
         </div>
         <div className="stake-row">
-          <input className="stake-input" type="number" min={minKes} step="0.01" value={stakeKes} onChange={e => setStakeKes(+e.target.value)} />
-          <span className="stake-cur">{currency}</span>
+          <input className="stake-input" type="number" min={minShown} step="0.01" value={stakeShown} onChange={e => setStakeFromDisplay(e.target.value)} />
+          <span className="stake-cur">{displayCurrency}</span>
         </div>
         <div className="chip-row">
           {STAKE_PRESETS.map(v => {
-            const kes = stakeInKes(v, quoteCurrency);
+            const q = stakePreset(v);
+            const shown = roundMoney(convert(q, quoteCurrency, displayCurrency), displayCurrency);
             return (
-              <button key={v} className={`chip${Math.abs(stakeKes - kes) < 0.01 ? ' is-on' : ''}`} onClick={() => setStakeKes(kes)} type="button">
-                {money(kes, currency)}
+              <button key={v} className={`chip${Math.abs(stakeShown - shown) < 0.02 ? ' is-on' : ''}`} onClick={() => applyStake(q)} type="button">
+                {money(q, quoteCurrency, displayCurrency)}
               </button>
             );
           })}
@@ -214,13 +253,34 @@ export default function TradePanel({
         </button>
       )}
 
+      <div className="trade__hint">
+        Payout quoted for {addComma(stakeShown, 2)} {displayCurrency}. “No quote” means the venue offers no return at this distance. Drag the barrier on the chart to lock a target.
+      </div>
+      </>)}
+
+      {tab === 'auto' && (
+        <AutoDesk
+          auto={auto || {}}
+          auth={auth}
+          onLogin={onLogin}
+          onAuto={onAuto}
+          accountCurrency={accountCurrency}
+          displayCurrency={displayCurrency}
+          symbol={symbol}
+          price={price}
+          setStakeQuote={applyStake}
+          stakeShown={stakeShown}
+          minShown={minShown}
+        />
+      )}
+
       <section className="stack">
         <div className="stack__head">
           <span>Open</span>
           <b>{positions.length}</b>
           <span className="stack__sep" />
           <span>Net</span>
-          <b className={pnl > 0 ? 'is-up' : pnl < 0 ? 'is-down' : ''}>{pnl >= 0 ? '+' : ''}{money(pnl, currency)}</b>
+          <b className={pnl > 0 ? 'is-up' : pnl < 0 ? 'is-down' : ''}>{pnl >= 0 ? '+' : ''}{money(pnl, accountCurrency, displayCurrency)}</b>
           <span className="stack__sep" />
           <span>W/L</span>
           <b>{wins}/{losses}</b>
@@ -233,9 +293,9 @@ export default function TradePanel({
               {String(p.contractType).includes('NO') ? 'NO TOUCH' : 'TOUCH'}
             </span>
             <span className="pos__sym">{p.symbol}</span>
-            <span className="pos__stake">{money(p.stake, currency)}</span>
+            <span className="pos__stake">{money(p.stake, accountCurrency, displayCurrency)}</span>
             <span className={`pos__pnl ${p.profit > 0 ? 'is-up' : p.profit < 0 ? 'is-down' : ''}`}>
-              {p.profit >= 0 ? '+' : ''}{money(p.profit || 0, currency)}
+              {p.profit >= 0 ? '+' : ''}{money(p.profit || 0, accountCurrency, displayCurrency)}
             </span>
           </div>
         ))}
@@ -249,15 +309,12 @@ export default function TradePanel({
               <span className={`pos__dot ${r.won ? 'is-up' : 'is-down'}`} />
               <span className="pos__sym">{r.symbol || symbol}</span>
               <span className="pos__stake">{String(r.contractType || 'TOUCH').replace('ONE', '')}</span>
-              <span className={`pos__pnl ${r.won ? 'is-up' : 'is-down'}`}>{r.won ? '+' : '−'}{money(Math.abs(r.profit || 0), currency)}</span>
+              <span className={`pos__pnl ${r.won ? 'is-up' : 'is-down'}`}>{r.won ? '+' : '−'}{money(Math.abs(r.profit || 0), accountCurrency, displayCurrency)}</span>
             </div>
           ))}
         </section>
       )}
 
-      <div className="trade__hint">
-        Payout quoted for {addComma(stakeKes, 2)} {currency}. “No quote” means the venue offers no return at this distance.
-      </div>
     </div>
   );
 }

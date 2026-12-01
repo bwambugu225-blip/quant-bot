@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CURRENCY, DEFAULT_STAKE, USD_KES, addComma, toKes, kes, money, stakeLabel,
+  convert, fmtCurrency, roundMoney, DISPLAY_CURRENCIES, venueMin,
 } from '../src/lib/format.js';
 import { buildTouchProposal } from '../src/lib/contracts.js';
 import { Terminal } from '../src/lib/terminal.js';
@@ -36,6 +37,27 @@ test('money shows a KES account as-is and converts any other account', () => {
 test('stakeLabel names the currency', () => {
   assert.equal(stakeLabel(), 'Stake (KES)');
   assert.equal(stakeLabel('Amount'), 'Amount (KES)');
+  assert.equal(stakeLabel('Stake', 'USD'), 'Stake (USD)');
+});
+
+test('convert round-trips between the two display currencies', () => {
+  assert.deepEqual(DISPLAY_CURRENCIES, ['KES', 'USD']);
+  assert.equal(convert(1, 'USD', 'KES'), USD_KES);
+  assert.equal(convert(USD_KES, 'KES', 'USD'), 1);
+  assert.equal(convert(5, 'USD', 'USD'), 5);
+  assert.equal(roundMoney(1.239, 'USD'), 1.24);
+});
+
+test('the venue minimum is 0.35 USD and 45.50 KES', () => {
+  assert.equal(venueMin('USD'), 0.35);
+  assert.equal(venueMin('KES'), 45.5);
+});
+
+test('money can present an account figure in either display currency', () => {
+  assert.equal(money(1000, 'KES', 'KES'), 'KES 1,000.00');
+  assert.equal(money(10, 'USD', 'USD'), 'USD 10.00');
+  assert.equal(money(10, 'USD', 'KES'), `KES ${addComma(10 * USD_KES)}`);
+  assert.equal(fmtCurrency(-3.5, 'USD'), '-USD 3.50');
 });
 
 test('a touch proposal defaults to KES and honours an explicit account currency', () => {
@@ -60,4 +82,8 @@ test('the terminal trades in the account currency, defaulting to KES', () => {
   terminal.accounts = [{ account: 'CR1', currency: 'USD' }];
   assert.equal(terminal.accountCurrency(), 'USD');
   assert.equal(terminal.snapshot().currency, 'USD');
+  assert.equal(terminal.quoteCurrency(), 'USD');
+
+  terminal.client = null;
+  assert.equal(terminal.quoteCurrency(), 'USD');
 });

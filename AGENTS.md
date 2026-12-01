@@ -3,17 +3,20 @@
 ## What this repo contains
 
 A single application: **SYNTH DESK** in `deriv-replica/` — a chart-first
-terminal for **Deriv synthetic indices**. It imports 1000 ticks per market into
+terminal for **Deriv synthetic indices**. It imports 10,000 ticks per market into
 a 19-timeframe ladder, folds them into time bars, fixed-tick bars and a raw tick
-chart, computes 40+ indicators and chart studies, writes a live market read on
-the chart, and places **manual Touch / No Touch** contracts with a barrier set
-by percentage or picked straight off the chart. The connection layer is the real Deriv public market socket plus the
-authenticated trading socket; the chart and UI are our own, with no Deriv UI
-packages.
+chart, computes 40+ indicators and chart studies, writes a live market read plus
+a price-action/market-structure verdict on the chart, and places **manual Touch /
+No Touch** contracts with a barrier set by percentage, picked off the chart or
+dragged directly on it. An **AI auto-trader** can take confirmed Touch setups in
+a requested 60–500% payout band. The connection layer is the real Deriv public
+market socket plus the authenticated trading socket; the chart and UI are our
+own, with no Deriv UI packages.
 
 The old strategy builder, backtester, digit autotraders, scan/tune engines,
 marketing clone, payments paths and the `bot.html` dashboard are gone. What
-remains is charting, the live read and manual Touch / No Touch execution.
+remains is charting, the live read, price-action analysis and Touch / No Touch
+execution.
 
 ## deriv-replica
 
@@ -40,24 +43,27 @@ without logging in. Run `npm test` before pushing — CI
 src/
   main.jsx              boot; completes OAuth PKCE on the /callback route
   App.jsx               shell: top bar, watchlist, chart toolbar, dock, status bar
-  components/           Chart, TradePanel, Watchlist, StatusBar, Modals
+  components/           Chart, TradePanel, AutoDesk, Watchlist, StatusBar, Modals
   lib/                  derivClient, oauth, symbols, marketStore, indicators,
                         indicatorRegistry, studies, contracts, terminal,
-                        useTerminal, usePayout, insight, chartView, format,
-                        volume, ticker
+                        useTerminal, usePayout, insight, priceAction,
+                        autoTrader, chartView, format, volume, ticker
 ```
 
-## Market data: 1000 ticks → 19 timeframes
+## Market data: 10,000 ticks → 19 timeframes
 
 - `derivClient.connectMarket()` opens the public market socket
   (`wss://api.derivws.com/trading/v1/options/ws/public`, no auth).
-  `subscribeMarket` requests **1000 ticks** per symbol (`IMPORT_TICKS` in
-  `marketStore.js`) and streams live ticks after.
-- `marketStore.js` `onHistory(sym, times, prices)` seeds the tick buffer and
-  `bucketTicks` aggregates into candles for every timeframe; `onTick` extends
-  the live candle and opens a new one on the bucket boundary.
+  `subscribeMarket` requests **5,000 ticks** (`HISTORY_PAGE`), then the terminal
+  asks `requestOlderHistory` for a second 5,000-tick page until **`IMPORT_TICKS`**
+  (`10,000` in `marketStore.js`) has landed, and streams live ticks after.
+- `marketStore.js` `onHistory(sym, times, prices)` **merges pages in epoch order**
+  (a duplicate page is idempotent), trims to `MAX_TICKS` and rebuilds the candle
+  series; `onTick` extends the live candle and opens a new one on the bucket
+  boundary.
 - `TIMEFRAMES` is the 19-entry ladder `5s … 15m` (`TF_SEC` maps id → seconds);
-  `5s` is the default so a 1000-tick import (~33 min) gives ~400 candles.
+  `5s` is the default; 10,000 ticks span ~2.8–5.5 h depending on the symbol's
+  1s/2s cadence, giving hundreds of 5s bars and real history on every timeframe.
 - The same tape is folded into **fixed-tick-count bars** (`TICK_BAR_SIZES` =
   `10 25 50 100 200`) via `bucketTicksByCount`, and `tickBars(sym, size)` reads
   them. The chart header switches between Time / Tick bars / raw Tick chart.
@@ -168,11 +174,42 @@ KES) and the result is presented in shillings via `format.js`. The buttons show
 the quoted payout and the percentage over stake; “No quote” means the venue
 offers no return at that distance (usual for No Touch at a far barrier).
 
-`terminal.js` is the manual execution state: market data, selection, session
-bookkeeping, proposal → buy → contract settlement, proposal timeout, and the
-rolling execution-latency stats. It persists the selected market/timeframe and
-survives a reload. `useTerminal` owns the client, the session restore/refresh and
-the React snapshot; there is no auto-strategy, scanner or tuning loop.
+`terminal.js` is the execution state: market data, selection, session
+bookkeeping, proposal → buy → contract settlement, proposal timeout, rolling
+execution-latency stats and the AI auto-trader. It persists the selected
+market/timeframe and survives a reload. `useTerminal` owns the client, the
+session restore/refresh and the React snapshot.
+
+## Price action and the AI auto-trader
+
+`priceAction.js` is the trade filter, not a forecast. `analyzePriceAction`
+labels confirmed swing structure (HH/HL/LH/LL via pivots that need bars on both
+sides), the last fair-value gap, extension from EMA20 in ATR units, RSI and the
+latest bar's anatomy. It returns `state: wait | armed | confirmed | late`:
+
+- **confirmed** requires price at value (EMA20 ± 0.8 ATR or inside the FVG) and a
+  closed-bar trigger (engulfing, rejection wick, close back through EMA20 or a
+  momentum turn) in the structure's direction.
+- **late** refuses an entry when price is >2.2 ATR from value, RSI is at an
+  extreme, or the trigger candle body is >2.2 ATR. Nothing chases.
+- **armed** means price is at the level but the trigger has not printed; **wait**
+  means the setup is not there.
+- The module also returns the structural target/stop, quality score and the
+  demand/supply zone the chart shades.
+
+`autoTrader.js` is pure planning. `planAutoTrade` accepts only a `confirmed`
+setup whose live `buildInsight` read agrees (same direction, confidence ≥ 45,
+quality ≥ 68). It builds a ladder of barrier distances and durations;
+`autoCandidates` turns them into quotes. `terminal._maybeAuto` runs on each new
+**closed** bar, quotes the ladder through the public/authenticated payout
+endpoint, and buys only a quote whose return is inside **60–500%**, closest to
+the configured target (default 150%). One contract at a time, 90 s cooldown,
+stop after N consecutive losses. `_onContract` tracks the bot's own trades,
+wins/losses, P&L and loss streak; a loss-limit hit disables it and persists the
+config. The UI is the **AI Auto** tab in the trade dock (`AutoDesk.jsx`).
+
+Contracts settle at expiry; the “take profit” selector is the **quoted payout
+return at entry**, not an early-exit order. The panel says so.
 
 ## Connection layer
 
@@ -199,27 +236,36 @@ the React snapshot; there is no auto-strategy, scanner or tuning loop.
 
 ## Currency
 
-Every monetary figure is presented in KES (`format.js`: `CURRENCY='KES'`,
-`USD_KES=130`, `kes`, `money`, `stakeLabel`, `stakeInKes`, `stakeFromKes`,
-`minStakeKes`). The venue minimum is 0.35 in the account/quoted currency; for a
-USD account that is `KES 45.50`, which is the default and minimum the desk shows.
-A figure quoted by the exchange in another currency is converted for display.
+The header has a **KES / USD switcher** (`synth_display_currency`). It only
+changes presentation; the order and the quote stay in the account currency.
+`format.js` owns the policy: `CURRENCY='KES'`, `DEFAULT_STAKE=0.35`,
+`USD_KES=130`, `convert`, `fmtCurrency`, `kes`, `money(v, accountCurrency,
+displayCurrency)`, `stakeLabel`, `roundMoney` and `venueMin`. `venueMin` returns
+0.35 USD or its 45.50 KES equivalent; the stake field, presets and auto-trader
+all floor at that value. A figure quoted by the exchange in another currency is
+converted for display only.
+
+The barrier on the chart is **draggable**: a hit strip along the barrier line and
+the tag both capture the pointer and call `onBarrierChange`, so dragging locks a
+price and the manual panel shows `LOCKED` instead of following spot. The AI
+`Use` button and `Pick on chart` produce the same locked state.
 
 ## UI shell
 
-`App.jsx` is the shell: a slim top bar (brand, markets toggle, feed, account),
-the **collapsible** left `Watchlist` (search + grouped rows), the chart workspace
-(symbol block, full timeframe ladder, chart modes, drawing tools, bar source,
-layers, indicator picker, AI toggle) and the right **manual desk** with the
-Touch / No Touch ticket and open/recent positions. There are no other dock tabs;
-the chart and the trade ticket are the product. The watch list starts collapsed
-and remembers the choice (`synth_watch_open`), so the chart is full width by
-default.
+`App.jsx` is the shell: a slim top bar (brand, markets toggle, feed, KES/USD
+switch, account), the **collapsible** left `Watchlist` (search + grouped rows),
+the chart workspace (symbol block, full timeframe ladder, chart modes, drawing
+tools, bar source, layers, indicator picker, AI toggle) and the right **trade
+desk** with **Manual** and **AI Auto** tabs, open and recent contracts. The watch
+list starts collapsed (`synth_watch_open`) so the chart is full width by
+default. The chart's setup card shows the price-action state, quality and
+target/stop; a confirmed setup also draws its target and demand/supply zone.
 
-`styles.css` is one flat, high-contrast palette — page `#07080a`, panels
-`#0b0d10`, hairline `#191d23`, up `#33d69f`, down `#ff5c6c`, one acid-lime
-signal `#d8ff4f`. Strong uppercase labels, tabular monospace numbers, solid
-active pills and solid green/red trade buttons; no gradients or glows.
+`styles.css` is an institutional dark palette with layered depth: page
+`#08090c`, panels `#0c0f13`, hairlines `#1e232c`, up `#33d69f`, down `#ff5c6c`,
+signal `#c9f24d`, Space Grotesk display type and JetBrains Mono numbers. Panels,
+the chart, the AI card and the trade ticket sit on the page with soft shadows
+and inset highlights; the chart keeps the strongest presence.
 
 `StatusBar` shows feed state, symbol, tick rate, tick age, tick count, reconnects,
 import progress, open contracts, session P&L and W/L.
@@ -231,8 +277,12 @@ import progress, open contracts, session P&L and W/L.
 
 Suites: `marketStore.test.mjs`, `indicators.test.mjs`, `quant.test.mjs`,
 `volume.test.mjs`, `studies.test.mjs` (registry → study → series resolution),
+`priceAction.test.mjs` (structure, FVG, confirmed/armed/late, no look-ahead),
+`autoTrader.test.mjs` (60–500% band, confluence gate, clamping) and
+`autoTerminal.test.mjs` (auto-tagged orders, settlement stats, loss stop),
 `chartView.test.mjs`, `contracts.test.mjs` (touch mapping, barrier derivation,
-percentage round-trip, proposal), `money.test.mjs`, `insight.test.mjs` (bias on
+percentage round-trip, proposal), `money.test.mjs` (KES/USD display, venue
+minimum), `insight.test.mjs` (bias on
 up/down/flat tapes, ATR-normalised scoring, support/resistance bracketing and pip
 rounding), `terminal.test.mjs` (manual execution state and session bookkeeping)
 and `connection.test.mjs` (reconnect loop, stream health, `close()` against a

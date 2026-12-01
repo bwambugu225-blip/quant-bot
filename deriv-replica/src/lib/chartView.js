@@ -3,8 +3,8 @@
 // results into a slice of the candle buffer.
 
 export const MIN_BARS = 20;
-export const MAX_BARS = 600;
-export const DEFAULT_BARS = 120;
+export const MAX_BARS = 1200;
+export const DEFAULT_BARS = 160;
 
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 

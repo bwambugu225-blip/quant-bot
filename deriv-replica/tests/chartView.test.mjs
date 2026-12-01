@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { MIN_BARS, MAX_BARS, DEFAULT_BARS, maxBars, visibleWindow, zoomWindow, panWindow } from '../src/lib/chartView.js';
 
 test('maxBars clamps the zoom-out limit to what the buffer holds', () => {
-  assert.equal(maxBars(1000), MAX_BARS);
+  assert.equal(maxBars(5000), MAX_BARS);
   assert.equal(maxBars(150), 150);
   assert.equal(maxBars(5), MIN_BARS);
   assert.equal(maxBars(0), DEFAULT_BARS);

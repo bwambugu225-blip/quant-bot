@@ -33,7 +33,7 @@ test('imports 1000 ticks and builds candles for every timeframe', () => {
   const tape = tickTape(1000, 1);
   store.onHistory('R_100', tape.times, tape.prices);
   assert.equal(store.tickCount('R_100'), 1000);
-  assert.equal(IMPORT_TICKS, 1000);
+  assert.equal(IMPORT_TICKS, 10000);
   for (const t of TIMEFRAMES) {
     const c = store.candles('R_100', t.id);
     assert.ok(c.length > 0, `no candles for ${t.id}`);
@@ -109,4 +109,17 @@ test('a live tick folds into the forming candle and opens a new one on the bound
   arr = store.candles('R_100', '5s');
   assert.equal(arr.length, before + 1, 'a new candle opened on the boundary');
   assert.equal(arr[arr.length - 1].open, 103);
+});
+
+test('older history pages merge in epoch order instead of replacing the tape', () => {
+  const store = new MarketStore();
+  store.onHistory('R_100', [100, 101, 102, 103, 104], [10, 11, 12, 13, 14]);
+  store.onHistory('R_100', [95, 96, 97, 98, 99], [5, 6, 7, 8, 9]);
+  assert.equal(store.tickCount('R_100'), 10);
+  assert.equal(store.openPrice('R_100'), 5);
+  assert.equal(store.lastPrice('R_100'), 14);
+  assert.equal(store.candles('R_100', '5s')[0].open, 5);
+  // A duplicate page is idempotent.
+  store.onHistory('R_100', [95, 96, 97, 98, 99], [5, 6, 7, 8, 9]);
+  assert.equal(store.tickCount('R_100'), 10);
 });

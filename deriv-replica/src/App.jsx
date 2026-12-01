@@ -10,7 +10,8 @@ import { barrierFromPercent } from './lib/contracts.js';
 import { TIMEFRAMES, TICK_BAR_SIZES } from './lib/marketStore.js';
 import { studyKey } from './lib/studies.js';
 import { buildInsight } from './lib/insight.js';
-import { CURRENCY, money } from './lib/format.js';
+import { analyzePriceAction } from './lib/priceAction.js';
+import { CURRENCY, DISPLAY_CURRENCIES, money } from './lib/format.js';
 
 const CHART_MODES = [['candles', 'Candles'], ['heiken', 'Heikin'], ['line', 'Line'], ['area', 'Area']];
 const DRAW_TOOLS = [
@@ -20,12 +21,19 @@ const DRAW_TOOLS = [
 ];
 const DRAW_KEY = 'deriv_chart_drawings';
 const WATCH_KEY = 'synth_watch_open';
+const CURRENCY_KEY = 'synth_display_currency';
 
 function loadDrawings() {
   try { const raw = localStorage.getItem(DRAW_KEY); return raw ? JSON.parse(raw) : {}; } catch (e) { return {}; }
 }
 function loadWatch() {
   try { return localStorage.getItem(WATCH_KEY) === '1'; } catch (e) { return false; }
+}
+function loadCurrency() {
+  try {
+    const c = localStorage.getItem(CURRENCY_KEY);
+    return DISPLAY_CURRENCIES.includes(c) ? c : CURRENCY;
+  } catch (e) { return CURRENCY; }
 }
 
 export default function App() {
@@ -39,8 +47,10 @@ export default function App() {
   const [tool, setTool] = React.useState('cursor');
   const [drawingsBySym, setDrawingsBySym] = React.useState(loadDrawings);
   const [watchOpen, setWatchOpen] = React.useState(loadWatch);
+  const [displayCurrency, setDisplayCurrency] = React.useState(loadCurrency);
   const [showInsight, setShowInsight] = React.useState(true);
   const [barrier, setBarrier] = React.useState(null);
+  const [barrierLocked, setBarrierLocked] = React.useState(false);
   const [pickBarrier, setPickBarrier] = React.useState(false);
   const [indOpen, setIndOpen] = React.useState(false);
   const [loginOpen, setLoginOpen] = React.useState(false);
@@ -57,9 +67,12 @@ export default function App() {
   React.useEffect(() => {
     try { localStorage.setItem(WATCH_KEY, watchOpen ? '1' : '0'); } catch (e) { /* storage may be blocked */ }
   }, [watchOpen]);
+  React.useEffect(() => {
+    try { localStorage.setItem(CURRENCY_KEY, displayCurrency); } catch (e) { /* storage may be blocked */ }
+  }, [displayCurrency]);
 
   // A barrier belongs to the market it was placed against.
-  React.useEffect(() => { setBarrier(null); setPickBarrier(false); }, [symbol]);
+  React.useEffect(() => { setBarrier(null); setBarrierLocked(false); setPickBarrier(false); }, [symbol]);
 
   const candles = React.useMemo(() => {
     if (barSource === 'tick') {
@@ -87,18 +100,20 @@ export default function App() {
 
   const dp = pipSize(symbol);
   const insight = React.useMemo(() => buildInsight(candles, price, { pip: dp }), [candles, price, dp]);
+  const setup = React.useMemo(() => analyzePriceAction(candles.slice(0, -1), { pip: dp }), [candles, dp]);
 
   const addDrawing = d => setDrawingsBySym(p => ({
     ...p,
     [symbol]: [...(p[symbol] || []), { ...d, id: `${Date.now()}-${Math.round(Math.random() * 1e6)}` }],
   }));
   const clearDrawings = () => setDrawingsBySym(p => ({ ...p, [symbol]: [] }));
-  const pickFromChart = p => { setBarrier(p); setPickBarrier(false); };
+  const lockBarrier = p => { setBarrier(p); setBarrierLocked(true); };
+  const pickFromChart = p => { lockBarrier(p); setPickBarrier(false); };
   const applyPlay = () => {
     if (!insight || price == null) return;
     const dir = insight.bias === 'bearish' ? 'below' : 'above';
     const pct = insight.bias === 'neutral' ? 1 : 0.25;
-    setBarrier(barrierFromPercent(price, dir, pct, dp));
+    lockBarrier(barrierFromPercent(price, dir, pct, dp));
     setPickBarrier(false);
   };
 
@@ -136,11 +151,16 @@ export default function App() {
           {health?.rate != null && <span className="feed__meta">{health.rate.toFixed(1)} t/s</span>}
         </div>
 
+        <div className="curs" role="group" aria-label="Display currency">
+          {DISPLAY_CURRENCIES.map(c => (
+            <button key={c} className={`curs__btn${displayCurrency === c ? ' is-on' : ''}`} onClick={() => setDisplayCurrency(c)} type="button">{c}</button>
+          ))}
+        </div>
         <button className="topbtn topbtn--quiet" onClick={() => setLogOpen(true)} type="button">Log</button>
         {state?.loggedIn ? (
           <div className="acct">
-            <span className="acct__bal">{money(state.balance, state.currency)}</span>
-            <span className="acct__cur">{state.currency || CURRENCY}</span>
+            <span className="acct__bal" title={`Account ${state.currency}`}>{money(state.balance, state.currency, displayCurrency)}</span>
+            <span className="acct__cur">{displayCurrency}</span>
             <span className={`acct__type ${state.accountType === 'real' ? 'is-real' : ''}`}>{state.accountType}</span>
             {state.accounts?.length > 1 && (
               <select className="sel" value={state.accountId || ''} onChange={e => switchAccount(e.target.value)} style={{ maxWidth: 118 }}>
@@ -258,15 +278,17 @@ export default function App() {
               pickBarrier={pickBarrier}
               onPickPrice={pickFromChart}
               insight={insight}
+              setup={setup}
               showInsight={showInsight}
               onApplyPlay={applyPlay}
+              onBarrierChange={lockBarrier}
             />
           </div>
 
           <aside className="dock">
             <div className="dock__head">
               <div>
-                <div className="dock__eyebrow">MANUAL DESK</div>
+                <div className="dock__eyebrow">TRADE DESK</div>
                 <div className="dock__title">Touch / No Touch</div>
               </div>
               <div className="dock__market">
@@ -282,9 +304,12 @@ export default function App() {
                 client={client}
                 symbol={symbol}
                 price={price}
-                currency={state?.currency}
+                accountCurrency={state?.currency}
+                displayCurrency={displayCurrency}
                 barrier={barrier}
                 setBarrier={setBarrier}
+                locked={barrierLocked}
+                onLock={setBarrierLocked}
                 pickBarrier={pickBarrier}
                 setPickBarrier={setPickBarrier}
                 positions={state?.positions ?? []}
@@ -292,13 +317,15 @@ export default function App() {
                 pnl={state?.pnl ?? 0}
                 wins={state?.wins ?? 0}
                 losses={state?.losses ?? 0}
+                auto={state?.auto}
+                onAuto={patch => terminal.setAuto(patch)}
               />
             </div>
           </aside>
         </div>
       </div>
 
-      <StatusBar state={state} health={health} symbol={symbol} />
+      <StatusBar state={state} health={health} symbol={symbol} displayCurrency={displayCurrency} />
 
       {indOpen && <IndicatorPicker existing={studies} onAdd={addStudy} onClose={() => setIndOpen(false)} />}
       {loginOpen && <LoginModal onToken={login} onOAuth={loginWithOAuth} onClose={() => setLoginOpen(false)} />}
