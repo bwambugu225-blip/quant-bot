@@ -10,7 +10,7 @@ const QUICK = [
 
 export default function ChatPanel({ open, mobileDocked = false, onClose, context, candles = [], setup = null, onAction }) {
   const [messages, setMessages] = React.useState(() => ([
-    { role: 'assistant', content: 'AI assistant ready (Gemini fallback → Local offline). Ask about the chart or configure markets, indicators and tickets.' },
+    { role: 'assistant', content: 'AI assistant ready (Gemini → Local AI). Ask about the chart or configure markets, indicators and tickets.' },
   ]));
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);

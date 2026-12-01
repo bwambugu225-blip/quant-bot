@@ -777,7 +777,7 @@ export default function Chart({
             <div className="ai-card__note">
               {aiStatus === 'error'
                 ? (aiError || 'Remote AI unavailable. Local AI will activate once 25 bars are loaded.')
-                : 'Reading incoming bars (Gemini fallback · Local AI offline).'}
+                : 'Reading incoming bars (Gemini → Local AI).'}
               {onRefreshAi && <button className="ai-card__use" onClick={onRefreshAi} type="button">ANALYZE NOW</button>}
             </div>
           )}
