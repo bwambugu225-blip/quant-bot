@@ -60,6 +60,13 @@ export class Terminal {
 
   // ── event plumbing ──────────────────────────────────────────────────────
   on(evt, fn) { (this._listeners[evt] = this._listeners[evt] || []).push(fn); return this; }
+  off(evt, fn) {
+    const list = this._listeners[evt];
+    if (!list) return this;
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+    return this;
+  }
   emit(evt, ...a) { (this._listeners[evt] || []).forEach(fn => { try { fn(...a); } catch (e) { console.error(e); } }); }
 
   log(msg, kind = 'i') {
@@ -245,7 +252,7 @@ export class Terminal {
   // ── manual Touch / No Touch ─────────────────────────────────────────────
   // `side` is 'touch' | 'no_touch'; `barrier` is an absolute price. The UI
   // derives it from spot so the number on screen is the number sent.
-  placeTouch({ side, barrier, stake, duration, unit }) {
+  placeTouch({ side, barrier, stake, duration, unit, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -253,11 +260,12 @@ export class Terminal {
     }
     const b = Number(barrier);
     if (!Number.isFinite(b)) { this.log('[TRADE] No barrier set', 'e'); return false; }
-    const sym = this.selectedSymbol;
+    const sym = symbol || this.selectedSymbol;
     const raw = buildTouchProposal({ side, barrier: b, stake, duration, unit, symbol: sym, currency: this.accountCurrency() });
     this.lastOrder = {
       kind: 'touch', contract: raw.contract_type, side, symbol: sym, barrier: b,
       duration: raw.duration, unit: raw.duration_unit, stake: raw.amount,
+      source, strategyKey, confidence, payout,
     };
     this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}${raw.duration_unit} @ ${raw.barrier}`, 't');
     this.activeContracts.set('sending', { time: Date.now() });
@@ -268,7 +276,7 @@ export class Terminal {
   // ── manual Rise / Fall and Over / Under ─────────────────────────────────
   // Both settle on a tick duration, so there is no barrier (digits carry a
   // threshold digit) and no expiry clock.
-  placeRiseFall({ side, stake, ticks }) {
+  placeRiseFall({ side, stake, ticks, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -276,11 +284,12 @@ export class Terminal {
     }
     const amount = Number(stake);
     if (!Number.isFinite(amount) || amount <= 0) { this.log('[TRADE] Invalid stake', 'e'); return false; }
-    const sym = this.selectedSymbol;
+    const sym = symbol || this.selectedSymbol;
     const raw = buildRiseFallProposal({ side, stake: amount, ticks, symbol: sym, currency: this.accountCurrency() });
     this.lastOrder = {
       kind: 'risefall', contract: raw.contract_type, side, symbol: sym,
       stake: raw.amount, ticks: raw.duration,
+      source, strategyKey, confidence, payout,
     };
     this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}t`, 't');
     this.activeContracts.set('sending', { time: Date.now() });
@@ -288,7 +297,7 @@ export class Terminal {
     return true;
   }
 
-  placeDigit({ side, digit, stake, ticks }) {
+  placeDigit({ side, digit, stake, ticks, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -296,18 +305,20 @@ export class Terminal {
     }
     const amount = Number(stake);
     if (!Number.isFinite(amount) || amount <= 0) { this.log('[TRADE] Invalid stake', 'e'); return false; }
+    const sym = symbol || this.selectedSymbol;
     let raw;
     try {
-      raw = buildDigitProposal({ side, digit, stake: amount, ticks, symbol: this.selectedSymbol, currency: this.accountCurrency() });
+      raw = buildDigitProposal({ side, digit, stake: amount, ticks, symbol: sym, currency: this.accountCurrency() });
     } catch (e) {
       this.log(`[TRADE] ${e.message}`, 'e');
       return false;
     }
     this.lastOrder = {
-      kind: 'digit', contract: raw.contract_type, side, digit: +raw.barrier, symbol: this.selectedSymbol,
+      kind: 'digit', contract: raw.contract_type, side, digit: +raw.barrier, symbol: sym,
       stake: raw.amount, ticks: raw.duration,
+      source, strategyKey, confidence, payout,
     };
-    this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${this.selectedSymbol} ${raw.duration}t barrier ${raw.barrier}`, 't');
+    this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}t barrier ${raw.barrier}`, 't');
     this.activeContracts.set('sending', { time: Date.now() });
     this._sendProposal(raw);
     return true;
@@ -505,6 +516,11 @@ export class Terminal {
       ticks: o.ticks ?? null,
       duration: o.duration, unit: o.unit,
       multiplier: o.multiplier ?? null,
+      source: o.source || 'manual',
+      strategyKey: o.strategyKey || null,
+      confidence: o.confidence ?? null,
+      payout: o.payout ?? null,
+      side: o.side ?? null,
       profit: 0,
       status: 'open',
       openedAt: Date.now(),
@@ -555,6 +571,13 @@ export class Terminal {
       profit,
       won,
       balance: this.client?.balance ?? 0,
+      currency: cur,
+      source: pos?.source || this.lastOrder?.source || 'manual',
+      strategyKey: pos?.strategyKey || this.lastOrder?.strategyKey || null,
+      confidence: pos?.confidence ?? this.lastOrder?.confidence ?? null,
+      payout: pos?.payout ?? this.lastOrder?.payout ?? null,
+      side: pos?.side || this.lastOrder?.side || null,
+      digit: pos?.digit ?? this.lastOrder?.digit ?? null,
       time: new Date().toLocaleTimeString(),
     }, ...this.reports].slice(0, 500);
     this.positions = this.positions.filter(x => x.id !== c.contract_id);

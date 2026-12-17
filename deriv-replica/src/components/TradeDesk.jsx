@@ -1,4 +1,5 @@
 import React from 'react';
+import AutopilotPanel from './AutopilotPanel.jsx';
 import { usePayout } from '../lib/usePayout.js';
 import { buildDigitProposal, buildRiseFallProposal, buildTouchProposal } from '../lib/contracts.js';
 import { fmtCurrency, convert } from '../lib/format.js';
@@ -70,6 +71,7 @@ export default function TradeDesk({
   state, client, symbol, pip, price, pulse, stats, stake, onStake,
   family, onFamily, ticks, onTicks, onDigitPick,
   touch, onTouch, onRiseFall, onDigit, onTouchTrade, onLogin,
+  autopilot, onAutoArm, onAutoDisarm, onAutoReset, onAutoConfig,
 }) {
   const loggedIn = !!state?.loggedIn;
   const orderStake = convert(stake, 'USD', state?.currency || 'USD');
@@ -78,6 +80,16 @@ export default function TradeDesk({
 
   return (
     <aside className="desk">
+      <AutopilotPanel
+        snap={autopilot}
+        state={state}
+        onArm={onAutoArm}
+        onDisarm={onAutoDisarm}
+        onResetLearning={onAutoReset}
+        onConfig={onAutoConfig}
+        onLogin={onLogin}
+      />
+
       <div className="desk__pulse">
         <div className="desk__eyebrow">
           <span>PULSE</span>

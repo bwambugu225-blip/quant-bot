@@ -13,8 +13,10 @@ terminal for Deriv synthetic digit markets. It does three things:
 
 The chart is always **15-tick bars**. One confluence engine, **PULSE**, scores
 trend, momentum and market structure, reads the digit distribution and proposes
-a plan for each family. There is no AI chat, no multipliers, no watchlist, no
-strategy builder and no backtester in the UI.
+a plan for each family. An opt-in **adaptive autopilot** can trade those three
+families, size them against a risk budget and learn from settlements. There is
+no AI chat, no multipliers, no watchlist, no strategy builder and no backtester
+in the UI.
 
 PULSE is a statistical filter, not a forecast. Nothing in the app guarantees a
 tick; the footer says so and the copy should keep saying so.
@@ -44,11 +46,14 @@ src/
   App.jsx               shell: header, 15-tick chart, trade desk, footer
   components/
     Chart.jsx           SVG 15-tick candles, PULSE card, digit rail, barrier
-    TradeDesk.jsx       PULSE detail, stake, three contract tabs, book
+    TradeDesk.jsx       autopilot panel, PULSE detail, stake, tabs, book
+    AutopilotPanel.jsx  ARM/DISARM, risk controls, learning, mistakes
     Modals.jsx          Modal, LoginModal, Logs
   lib/
     digits.js           last digit, frequency stats, over/under signal
     signalEngine.js     PULSE confluence engine
+    autopilot.js        adaptive gate, controller, mistake learning
+    useAutopilot.js     React wiring for the autopilot controller
     contracts.js        proposal builders for all three families
     terminal.js         market store + trade lifecycle
     derivClient.js      public market socket + authenticated trading socket
@@ -182,6 +187,52 @@ Existing suites remain green: `symbols`, `marketStore`, `indicators`, `quant`,
 
 CI (`.github/workflows/ci.yml`) runs `npm test --workspace=deriv-replica` and
 `npm run build --workspace=deriv-replica` on Node 20. Run both before pushing.
+
+## Demo / real account switching
+
+`derivClient.js` now selects a **demo** account by default. The choice is
+persisted in `deriv_account_type`; `pickAccount(accounts, preferred)` and
+`isDemoAccount()` are pure helpers used by both the REST and WebSocket auth
+paths. `switchAccount(id)` re-issues the OTP trading socket for another account
+covered by the same token, and `switchAccountType('demo' | 'real')` is the
+header's account-class control. The header shows a `DEMO` / `REAL` segmented
+switch, the account balance and the active class. Switching to real opens an
+in-app confirmation modal; switching accounts disarms the autopilot.
+
+## Adaptive autopilot
+
+`autopilot.js` is the autonomous layer. It is deliberately deterministic and
+split into a pure decision/learning half and a controller:
+
+- `candidatesForMarket()` builds Rise/Fall, Over/Under (only over 2/3/4 and
+  under 6/7/8) and Touch/No Touch candidates from PULSE and the digit stats.
+  Each candidate carries probability, conservative payout estimate, EV, weight
+  and score.
+- `autopilotDecision()` is the risk gate: armed, logged in, live socket and
+  feed, one open contract, no in-flight proposal, session/daily loss caps,
+  consecutive-loss halt, profit target, cooldown, confidence threshold and
+  positive EV. Real mode tightens the budget (`maxStake` 1 USD, 8 trades,
+  2-loss halt, 5 USD session loss).
+- `applyTradeResult()` learns from each settlement. It updates per-family,
+  per-strategy and per-market weights, raises the confidence gate after a loss
+  and lowers it after a win, halves the stake factor after losses, puts a losing
+  strategy/market on cooldown after two losses, records a plain-language
+  mistake (`late entry`, `digit noise`, `expansion whipsaw`, `thin touch edge`,
+  `thin confidence`, `thin EV`) and halts on the configured loss/streak limits.
+- `Autopilot` scans all twelve digit markets on each tick batch (default every
+  5s), places at most one contract, tags it `source: 'autopilot'` and learns
+  when the terminal settles it. `useAutopilot` owns one controller; the
+  `AutopilotPanel` renders ARM/DISARM, account class, risk stats, learning
+  weights, mistakes and recent decisions.
+- Arming is session-only: `synth_autopilot_v1` persists config and learning but
+  always loads `enabled: false`. Real-money arming requires the explicit
+  checkbox plus the account switch confirmation. The controller disarms on any
+  account change or logout.
+
+`autopilot.test.mjs` covers the safe defaults, real budget, demo-first account
+selection, candidate construction, every risk gate, win/loss learning, cooldown
+and halt behaviour, and a controller round-trip that places a `DIGITOVER` order
+and learns from its settlement.
 
 ## Deployment (Vercel)
 

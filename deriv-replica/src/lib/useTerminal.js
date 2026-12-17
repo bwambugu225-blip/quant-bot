@@ -67,8 +67,12 @@ export function useTerminal() {
   }, []);
 
   const switchAccount = useCallback(id => clientRef.current.switchAccount(id), []);
+  const switchAccountType = useCallback(type => clientRef.current.switchAccountType(type), []);
 
-  return { terminal: terminalRef.current, client: clientRef.current, state, tick, logs, toast, health, login, loginWithOAuth, logout, switchAccount };
+  return {
+    terminal: terminalRef.current, client: clientRef.current, state, tick, logs, toast, health,
+    login, loginWithOAuth, logout, switchAccount, switchAccountType,
+  };
 }
 
 // Reconnect a saved session on load. OAuth sessions refresh in place; a pasted

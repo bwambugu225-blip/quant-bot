@@ -23,10 +23,30 @@ const WS_BASE = 'wss://ws.derivws.com/websockets/v3';
 const CURRENCY = 'KES';
 const REST_ACCOUNTS = 'https://api.derivws.com/trading/v1/options/accounts';
 const DEFAULT_APP_ID = '33JFxN3sbe2usdFigbMb8';
+const ACCOUNT_TYPE_KEY = 'deriv_account_type';
 
 function appId() {
   try { return localStorage.getItem('deriv_app_id') || DEFAULT_APP_ID; }
   catch (e) { return DEFAULT_APP_ID; }
+}
+
+export function isDemoAccount(account) {
+  return !!account && (account.isDemo === true || String(account.account || '').startsWith('VR'));
+}
+
+export function preferredAccountType() {
+  try { return localStorage.getItem(ACCOUNT_TYPE_KEY) === 'real' ? 'real' : 'demo'; }
+  catch (e) { return 'demo'; }
+}
+
+export function pickAccount(accounts, preferred = 'demo') {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const wantDemo = preferred !== 'real';
+  return list.find(a => isDemoAccount(a) === wantDemo) || list[0] || null;
+}
+
+function rememberAccountType(type) {
+  try { localStorage.setItem(ACCOUNT_TYPE_KEY, type === 'real' ? 'real' : 'demo'); } catch (e) { /* storage may be blocked */ }
 }
 
 export class DerivClient {
@@ -368,14 +388,14 @@ export class DerivClient {
       throw new Error(restError || 'Could not fetch Deriv accounts — check your token');
     }
 
-    const isDemo = a => a.account.startsWith('VR') || a.isDemo === true;
-    const preferred = 'real';
-    let account = preferred === 'real' ? accounts.find(a => !isDemo(a)) : accounts.find(isDemo);
-    if (!account) account = accounts[0];
+    const preferred = preferredAccountType();
+    const account = pickAccount(accounts, preferred);
+    if (!account) throw new Error(restError || 'No Deriv account available');
 
     this.accountId = account.account;
-    this.accountType = isDemo(account) ? 'demo' : 'real';
+    this.accountType = isDemoAccount(account) ? 'demo' : 'real';
     this.balance = account.balance || 0;
+    rememberAccountType(this.accountType);
     this.emit('accounts', accounts);
     this.emit('log', { t: `[AUTH] Selected ${account.account} (${this.accountType}) ${this.balance} ${account.currency || 'USD'}`, k: 's' });
 
@@ -404,10 +424,12 @@ export class DerivClient {
     const account = accounts.find(a => a.account === accountId);
     if (!account) throw new Error('Account not available');
     this.accountId = account.account;
-    this.accountType = account.account.startsWith('VR') || account.isDemo ? 'demo' : 'real';
+    this.accountType = isDemoAccount(account) ? 'demo' : 'real';
     this.balance = account.balance || 0;
     this.auth = false;
+    rememberAccountType(this.accountType);
     this.emit('accounts', accounts);
+    this.emit('log', { t: `[AUTH] Switching to ${account.account} (${this.accountType})`, k: 'i' });
     try {
       const otpResp = await fetch(`${REST_ACCOUNTS}/${account.account}/otp`, {
         method: 'POST',
@@ -421,6 +443,15 @@ export class DerivClient {
       }
     } catch (e) { /* fall through to direct */ }
     this._connectDirect(this.token);
+  }
+
+  // Switch by account class, not by opaque account id. The desk's DEMO / REAL
+  // control only needs the first account of the requested class.
+  async switchAccountType(type) {
+    const account = pickAccount(this._oauthAccounts || [], type);
+    if (!account) throw new Error(`No ${type} account available on this login`);
+    await this.switchAccount(account.account);
+    return account;
   }
 
   // Recharge the virtual account. Deriv exposes this as a REST call
@@ -535,6 +566,7 @@ export class DerivClient {
     this.accountId = acc.loginid;
     this.accountType = (acc.loginid?.startsWith('VR') || acc.is_virtual) ? 'demo' : 'real';
     this.balance = parseFloat(acc.balance || 0);
+    rememberAccountType(this.accountType);
     this.ws = ws;
     this._markAuthorized();
   }

@@ -3,6 +3,8 @@ import Chart from './components/Chart.jsx';
 import TradeDesk from './components/TradeDesk.jsx';
 import { LoginModal, Logs, Modal } from './components/Modals.jsx';
 import { useTerminal } from './lib/useTerminal.js';
+import { useAutopilot } from './lib/useAutopilot.js';
+import { isDemoAccount } from './lib/derivClient.js';
 import { DIGIT_MARKETS, digitStats } from './lib/digits.js';
 import { symbolInfo, decimalsFor, barrierDecimals } from './lib/symbols.js';
 import { DESK_TICK_SIZE } from './lib/marketStore.js';
@@ -17,7 +19,8 @@ const MARKETS = DIGIT_MARKETS
   .filter(m => m.name);
 
 export default function App() {
-  const { terminal, client, state, tick, logs, toast, health, login, loginWithOAuth } = useTerminal();
+  const { terminal, client, state, tick, logs, toast, health, login, loginWithOAuth, switchAccountType } = useTerminal();
+  const { snap: autoSnap, arm: armAutopilot, disarm: disarmAutopilot, resetLearning, setConfig: setAutopilotConfig } = useAutopilot({ terminal });
 
   const [family, setFamily] = React.useState('digits');
   const [stake, setStake] = React.useState(1);
@@ -28,6 +31,7 @@ export default function App() {
   });
   const [loginOpen, setLoginOpen] = React.useState(false);
   const [logOpen, setLogOpen] = React.useState(false);
+  const [realSwitchOpen, setRealSwitchOpen] = React.useState(false);
 
   const symbol = state?.selectedSymbol || 'R_75';
   const info = symbolInfo(symbol);
@@ -80,6 +84,24 @@ export default function App() {
     setTouch(t => ({ ...t, lockedBarrier: null }));
   };
 
+  const accounts = state?.accounts || [];
+  const hasDemo = accounts.some(isDemoAccount);
+  const hasReal = accounts.some(a => !isDemoAccount(a));
+  const doSwitchType = async type => {
+    setRealSwitchOpen(false);
+    try {
+      await switchAccountType(type);
+      terminal.toast(`Switched to ${type.toUpperCase()}`, 'info');
+    } catch (e) {
+      terminal.toast(e.message || `No ${type} account available`, 'w');
+    }
+  };
+  const switchType = type => {
+    if (state?.accountType === type) return;
+    if (type === 'real') { setRealSwitchOpen(true); return; }
+    doSwitchType(type);
+  };
+
   const touchView = {
     ...touch,
     pct: +Number(shownPct || 0).toFixed(2),
@@ -121,8 +143,24 @@ export default function App() {
         <div className="account">
           {state?.loggedIn ? (
             <>
-              <span className="account__bal">{fmtCurrency(state.balance, state.currency || 'USD')}</span>
-              <span className="account__type">{state.accountType}</span>
+              <div className="account-switch" role="group" aria-label="Deriv account type">
+                <button
+                  type="button"
+                  className={state.accountType !== 'real' ? 'is-active' : ''}
+                  onClick={() => switchType('demo')}
+                  disabled={!hasDemo}
+                  title={hasDemo ? 'Virtual funds' : 'No demo account on this login'}
+                >DEMO</button>
+                <button
+                  type="button"
+                  className={state.accountType === 'real' ? 'is-active is-real' : ''}
+                  onClick={() => switchType('real')}
+                  disabled={!hasReal}
+                  title={hasReal ? 'Real funds' : 'No real account on this login'}
+                >REAL</button>
+              </div>
+              <span className="account__bal" title={state.accountId || ''}>{fmtCurrency(state.balance, state.currency || 'USD')}</span>
+              <span className={`account__type${state.accountType === 'real' ? ' is-real' : ''}`}>{state.accountType}</span>
             </>
           ) : (
             <button type="button" className="btn btn--ghost" onClick={() => setLoginOpen(true)}>LOG IN</button>
@@ -139,6 +177,11 @@ export default function App() {
               <span>{DESK_TICK_SIZE}-tick chart</span>
             </div>
             <div className="workspace__badges">
+              {autoSnap?.config?.enabled && (
+                <span className={`badge badge--auto${autoSnap.accountType === 'real' ? ' is-real' : ''}`}>
+                  AI AUTO · {autoSnap.accountType === 'real' ? 'REAL' : 'DEMO'}
+                </span>
+              )}
               <span className={`badge badge--${pulse?.bias || 'neutral'}`}>{(pulse?.bias || 'neutral').toUpperCase()}</span>
               <span className="badge">{pulse?.regime || '—'}</span>
               <span className="badge">DIGITS {stats?.n ?? 0}</span>
@@ -181,6 +224,11 @@ export default function App() {
           onDigit={placeDigit}
           onTouchTrade={placeTouch}
           onLogin={() => setLoginOpen(true)}
+          autopilot={autoSnap}
+          onAutoArm={armAutopilot}
+          onAutoDisarm={disarmAutopilot}
+          onAutoReset={resetLearning}
+          onAutoConfig={setAutopilotConfig}
         />
       </main>
 
@@ -205,6 +253,23 @@ export default function App() {
           onOAuth={loginWithOAuth}
           onClose={() => setLoginOpen(false)}
         />
+      )}
+      {realSwitchOpen && (
+        <Modal title="Switch to real money?" onClose={() => setRealSwitchOpen(false)} width={430}>
+          <p style={{ marginTop: 0, color: 'var(--dim)', lineHeight: 1.6 }}>
+            Every order placed from this desk will use real funds. The autopilot is disarmed
+            when the account changes, and real-money autopilot needs a separate confirmation.
+          </p>
+          <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+            <button
+              type="button"
+              className="btn btn--primary"
+              style={{ flex: 1, background: 'linear-gradient(135deg, #ff4d7d, #ff8a4d)' }}
+              onClick={() => doSwitchType('real')}
+            >YES, USE REAL FUNDS</button>
+            <button type="button" className="btn" style={{ flex: 1 }} onClick={() => setRealSwitchOpen(false)}>CANCEL</button>
+          </div>
+        </Modal>
       )}
       {logOpen && (
         <Modal title="Connection & trade log" onClose={() => setLogOpen(false)} width={720}>
