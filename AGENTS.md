@@ -2,403 +2,192 @@
 
 ## What this repo contains
 
-A single application: **SYNTH DESK** in `deriv-replica/` — a chart-first
-terminal for **Deriv's multi-asset catalogue** (synthetic indices, forex,
-commodities, stock indices and crypto). It imports 10,000 ticks per market into
-a 19-timeframe ladder, folds them into time bars, fixed-tick bars and a raw tick
-chart, computes 40+ indicators and chart studies, writes a live market read plus
-a price-action/market-structure verdict on the chart, and places **manual Touch /
-No Touch and Multipliers** contracts. An opt-in **AI auto** path can turn a fresh
-AI Touch / No Touch read into an order after a confidence and risk gate. Touch/No Touch barriers are set by
-percentage, picked off the chart or dragged directly on it; Multipliers are
-leveraged long/short positions with live commission and stop-out, closed at
-market from the position row. A **full-screen chart mode** carries one-click
-execution for both families, and the chart marks support/resistance, swing
-labels, BOS and CHoCH live. The connection layer is the real Deriv public market
-socket plus the authenticated trading socket; the chart and UI are our own, with
-no Deriv UI packages. The watchlist carries all 61 supported markets.
+**SYNTH DESK — PULSE edition** in `deriv-replica/`: a deliberately minimal
+terminal for Deriv synthetic digit markets. It does three things:
 
-The old strategy builder, backtester, single-market strategy engines, scan/tune
-engines, marketing clone, payments paths and the `bot.html` dashboard are gone.
-Execution is manual by default, with locally armed Buy Stop / Sell Stop / Buy
-Limit / Sell Limit entries that fire when price reaches the trigger. The only
-strategy automation is **AI auto**, which is off until armed, uses a fresh AI
-read, and is limited to Touch / No Touch. What remains is charting, the live
-read, market-structure analysis, a deterministic cross-market setup scan and
-Touch / No Touch + Multipliers execution.
+- **Rise / Fall** (`CALL` / `PUT`) on a tick duration.
+- **Over / Under** (`DIGITOVER` / `DIGITUNDER`) on the last digit, offered only
+  on **over 2/3/4** and **under 6/7/8**.
+- **Touch / No Touch** (`ONETOUCH` / `NOTOUCH`) with a percentage barrier and a
+  minute expiry.
+
+The chart is always **15-tick bars**. One confluence engine, **PULSE**, scores
+trend, momentum and market structure, reads the digit distribution and proposes
+a plan for each family. There is no AI chat, no multipliers, no watchlist, no
+strategy builder and no backtester in the UI.
+
+PULSE is a statistical filter, not a forecast. Nothing in the app guarantees a
+tick; the footer says so and the copy should keep saying so.
 
 ## deriv-replica
 
 ```bash
 cd deriv-replica
 npm install
-npm run dev       # vite dev server on port 12000
+npm run dev       # vite dev server on port 3000 (set PORT=12000 in the sandbox)
 npm run build     # emits ./dist
-npm run preview   # serve built output on port 12000
+npm run preview   # serve built output
 npm test          # node --test tests/*.test.mjs
 ```
 
-Dependencies are only `react` + `react-dom` (deps) and `@vitejs/plugin-react` +
-`vite` (dev). No Deriv UI packages; the chart is SVG.
-
-Verification: `npm test`, then `npm run build`, then serve the build and drive it
-in a browser. The feed is live, so prices, candles and payouts should populate
-without logging in. Run `npm test` before pushing — CI
-(`.github/workflows/ci.yml`) runs the same command.
+Root workspace scripts (`npm test`, `npm run build`, `npm run dev`) proxy to the
+`deriv-replica` workspace. Dependencies are `react` + `react-dom` (app) and
+`@vitejs/plugin-react` + `vite` (dev); `express` is the root server dependency.
+Verification order: `npm test`, then `npm run build`, then serve and drive the
+live feed in a browser.
 
 ### Layout
 
 ```
 src/
   main.jsx              boot; completes OAuth PKCE on the /callback route
-  App.jsx               shell: top bar, watchlist, chart toolbar, dock, status bar
-  components/           Chart, TradePanel, QuickTrade, AiAutoPanel, ChatPanel,
-                        Watchlist, StatusBar, Modals
-  lib/                  derivClient, oauth, symbols, marketStore, indicators,
-                        indicatorRegistry, studies, contracts, terminal,
-                        useTerminal, usePayout, useProposal, priceAction, aiEngine,
-                        aiContext, aiTrader, marketWatch, chartView, format, volume,
-                        ticker
+  App.jsx               shell: header, 15-tick chart, trade desk, footer
+  components/
+    Chart.jsx           SVG 15-tick candles, PULSE card, digit rail, barrier
+    TradeDesk.jsx       PULSE detail, stake, three contract tabs, book
+    Modals.jsx          Modal, LoginModal, Logs
+  lib/
+    digits.js           last digit, frequency stats, over/under signal
+    signalEngine.js     PULSE confluence engine
+    contracts.js        proposal builders for all three families
+    terminal.js         market store + trade lifecycle
+    derivClient.js      public market socket + authenticated trading socket
+    marketStore.js      tick import, time candles, tick bars (incl. 15t)
+    oauth.js            Authorization Code + PKCE
+    useTerminal.js      React wiring for terminal/client
+    usePayout.js        live payout quotes
+    format.js           USD/KES display and stake helpers
+    symbols.js          61-market catalogue (the desk filters to 12)
+    priceAction.js      structure/FVG/trigger reads used by PULSE
+    indicators.js       indicator series library used by PULSE
 ```
 
-## Markets and manual contract modes
+Legacy modules (`aiEngine`, `aiContext`, `aiTrader`, `localAi`, `marketWatch`,
+`pendingOrders`, `studies`, `indicatorRegistry`, `chartView`, `volume`,
+`useProposal`) are retained with their tests but are not mounted by the PULSE
+UI. `terminal.js` still exposes Multipliers and pending entries for those tests.
 
-- `symbols.js` carries **61 markets**: 25 forex pairs, 2 commodities, 12 stock
-  indices, 2 crypto pairs and 20 synthetic indices (5 classic volatility, 7
-  one-second volatility, 5 Jump, 1 Step, 2 Bull/Bear). It also owns
-  `modesFor(sym)`: synthetic/forex/commodity markets list both Touch and
-  Multipliers, stock indices list Touch only, and crypto lists Multipliers only.
-  A persisted symbol that is no longer in the catalogue falls back to `R_75`.
-- `multiplierPresets(sym)` is the venue ladder per family (`50…500` on
-  synthetics, `100…800` elsewhere) and `touchPresets(sym)` is the expiry ladder
-  (`2m…1h` synthetics; `1d…30d` forex/commodities; `7d…90d` indices). The
-  presets mirror what `contracts_for` publishes so the desk does not quote a
-  duration or leverage the venue rejects.
-- `contracts.js` builds both proposals. Touch carries barrier + duration;
-  `buildMultiplierProposal` sends `MULTUP`/`MULTDOWN` with stake and multiplier,
-  no barrier and no expiry. `terminal.placeMultiplier` and
-  `terminal.closePosition` own the manual lifecycle; a close is a market `sell`.
-- The multiplier ticket quotes the full proposal through `useProposal`, because
-  these contracts return `payout: 0` and carry `commission` and
-  `limit_order.stop_out` instead. The stake minimum is 1 USD equivalent
-  (`venueMin(currency, 'multiplier')`) versus 0.35 USD for Touch.
+## Markets
 
-## Market data: 10,000 ticks → 19 timeframes
+`symbols.js` carries 61 markets. The desk only lists `DIGIT_MARKETS` from
+`digits.js` — the 12 synthetic markets that publish digit contracts:
 
-- `derivClient.connectMarket()` opens the public market socket
-  (`wss://api.derivws.com/trading/v1/options/ws/public`, no auth).
-  `subscribeMarket` requests **5,000 ticks** (`HISTORY_PAGE`), then the terminal
-  asks `requestOlderHistory` for a second 5,000-tick page until **`IMPORT_TICKS`**
-  (`10,000` in `marketStore.js`) has landed, and streams live ticks after.
-  Deriv caps one socket at 40 subscriptions, so `subscribeMarket` queues and
-  spills the overflow onto a second public socket (`connectMarketAux`). The
-  selected symbol is subscribed first.
-- `marketStore.js` `onHistory(sym, times, prices)` **merges pages in epoch order**
-  (a duplicate page is idempotent), trims to `MAX_TICKS` and rebuilds the candle
-  series; `onTick` extends the live candle and opens a new one on the bucket
-  boundary.
-- `TIMEFRAMES` is the 19-entry ladder `5s … 15m` (`TF_SEC` maps id → seconds);
-  `5s` is the default; 10,000 ticks span ~2.8–5.5 h depending on the symbol's
-  1s/2s cadence, giving hundreds of 5s bars and real history on every timeframe.
-- The same tape is folded into **fixed-tick-count bars** (`TICK_BAR_SIZES` =
-  `10 25 50 100 200`) via `bucketTicksByCount`, and `tickBars(sym, size)` reads
-  them. The chart header switches between Time / Tick bars / raw Tick chart.
-- `candles()` returns a **fresh array with the last candle cloned** on every
-  read. The chart and live read consume it immutably and React needs a new
-  reference to re-render; returning the internal array froze the chart after
-  mount.
+`R_10 R_25 R_50 R_75 R_100 1HZ10V 1HZ15V 1HZ25V 1HZ30V 1HZ50V 1HZ75V 1HZ100V`.
 
-### Price precision
+`terminal._subscribeMarkets()` subscribes **only those 12**, and `restoreDesk()`
+falls back to `R_75` if a persisted symbol is outside them. Subscribing the full
+catalogue trips Deriv's `ticks_history` rate limit ("You have reached the rate
+limit for ticks_history") and leaves the selected market empty.
 
-Deriv sends raw JSON numbers (`1296.20` arrives as `1296.2`), so a price must be
-formatted at the symbol's own precision before display. `symbols.js` pins each
-symbol to its authoritative `pip_size` (`R_10`/`R_25` = 3, `R_50`/`R_75` = 4,
-`R_100`/`1HZ10V…1HZ100V` = 2, `1HZ15V`/`1HZ30V` = 3, `stpRNG*` = 1; forex majors 5, JPY crosses 3, gold 2,
-BTC 3, ETH 5). `decimalsFor(sym)` returns that pip size and is what the quote,
-barrier, chart axis and AI levels format with.
+Precision comes from `decimalsFor(sym)`; the last digit is the final decimal at
+that precision.
 
-### Move volume (`volume.js`)
+## Data: 10,000 ticks → 15-tick bars
 
-Deriv synthetics publish no traded volume, so volume is the **price movement the
-tape carries**:
+- `derivClient.connectMarket()` opens the public market socket; the terminal
+  pages in 10,000 ticks per market and streams live ticks after.
+- `marketStore` folds the tape into time candles and fixed-tick bars.
+  `TICK_BAR_SIZES` includes **15** and `DESK_TICK_SIZE = 15` is the chart source.
+- `tickBars(sym, 15)` returns a fresh array with the last bar cloned, so React
+  re-renders on every tick.
+- The chart shows the last 96 bars and follows the live edge.
 
-    volume(tick) = |price(t) − price(t−1)| / typicalMove(symbol)
+## PULSE (`signalEngine.js`)
 
-`typicalMove` is the median absolute move of the recent tape, so the reading is
-self-calibrating and one typical tick reads 1.0 on every symbol regardless of
-price scale. A flat tick is zero; a move four typical steps carries four units.
-There is no clock term: volume is not raw tick count and not elapsed time.
-`marketStore` sums this into `candle.volume` for every timeframe and every tick
-bar; `candle.ticks` stays the raw count, so “how many ticks” and “how much price
-moved” remain separately visible. `volumeActivity` measures the last window
-against the scale of the whole tape passed in.
+`computePulse({ candles, prices, pip })` requires 60 bars. Components:
 
-Cadence (`tickSeconds`) is retained for display/context: classic volatility and
-bull/bear indices tick every 2s; `1HZ*`, Step and every `JD*` Jump index tick
-every 1s.
+- **trend** — EMA 9 vs EMA 21 plus EMA 21 slope, normalised by ATR.
+- **momentum** — RSI 14 centred at 50 plus MACD histogram / ATR.
+- **structure** — `analyzePriceAction` bias weighted by quality and state
+  (`confirmed` > `armed` > `wait`).
 
-## Indicators and studies
+Weights are `0.45 / 0.30 / 0.25`; the score is −100…+100. Confidence blends the
+score magnitude with component agreement. Bias is `bullish` above +12, `bearish`
+below −12, otherwise `neutral`. Volatility (ATR vs its 120-bar median) is
+classified as `expansion`, `normal` or `compression`.
 
-`indicators.js` returns **aligned series** for every indicator (null before
-warm-up), so the chart, the live read and any consumer read identical
-values. The library covers SMA/EMA/WMA/DEMA/TEMA/Hull, RSI, MACD, Bollinger,
-Keltner, Donchian, ATR, ADX/DI, Stochastic, Stoch RSI, Williams %R, CCI, ROC,
-Momentum, Aroon, Ichimoku, SuperTrend, VWAP, OBV, MFI, Volume, TRIX, Alligator,
-Awesome Oscillator, Chaikin MF, Klinger, Fisher, Vortex, DPO, Ease of Movement,
-Force Index, Ultimate Oscillator, Parabolic SAR, pivot points and volume
-profile. A quantitative family adds z-score, efficiency ratio, choppiness, Hurst,
-fractal dimension, entropy, skew, kurtosis, CUSUM and Kalman.
+Outputs: `riseFall` (`side`, `ok`, `confidence`), `touch` (`side`, `direction`,
+`pct`, `expiry`, `confidence`) and `digit` (the `digitSignal` result). The engine
+refuses a Rise/Fall direction when the components disagree. Touch requires a
+confirmed or armed structure; otherwise the plan is No Touch. No Touch barriers
+are clamped to at least 0.5% from spot.
 
-`indicatorRegistry.js` is the single registry the chart and analysis share:
+## Digits (`digits.js`)
 
-- `INDICATORS` — one entry per indicator (`label`, `params`, `outputs`,
-  `panel`, `series`, `bands`).
-- `defaultParamsFor(name)` and `defaultStudy(name)`, which `studies.js` uses.
-- `operandSeries(candles, operand)` resolves indicator/price/const operands.
+- `lastDigit(price, pip)` reads the final decimal at pip precision.
+- `digitStats(prices, pip, window)` returns counts, percentages, entropy,
+  chi-square, streaks, hot/cold digits, and the hit rate/base rate/z-score for
+  every offered over/under contract.
+- Base rates: OVER d wins on d+1…9 → `(9−d)/10`; UNDER d wins on 0…d−1 → `d/10`.
+- `digitSignal` recommends the candidate with the highest binomial z-score once
+  there are at least 60 ticks, and only stars it if the most recent 30% of the
+  window also beats the contract's base rate. The desk shows both rates.
+- `breakeven` and `expectedValue` turn a live payout quote into a usable edge
+  reading. A 1.40× quote needs a 71.4% hit rate to break even.
 
-`studies.js` turns a registry entry into `{ name, params, panel }` and
-`studyOutputs` resolves its series through the registry, so a line on the chart
-comes from the same code as the analysis reading. `defaultPanel(name)` splits
-price-scale overlays (`main`) from own-pane studies (`sub`). Fixed pane ranges
-exist for RSI/Stochastic/MFI/Williams %R/ADX/Aroon.
+## Contracts and execution
 
-## Chart (`Chart.jsx` + `chartView.js`)
+`contracts.js` builds:
 
-- Self-contained SVG: candles / Heikin-Ashi / line / area, **move-volume**
-  histogram, price-scale overlays (EMA/SMA/BB/SuperTrend/VWAP/PSAR/Ichimoku/…)
-  and each sub study in its own pane. A price floor of 120px bounds how many sub
-  panes fit. The newest candle stops short of the price axis by an adjustable
-  right margin (`Space`: Off / 5 / 10 / 25 / 33 / 50% of the plot), persisted in
-  `deriv_chart_right_pad`; the 5% default keeps the live candle and its wick
-  clear of the axis tags while `33%` opens a third of the plot as free space.
-  `chartView.drawWidth` owns the maths.
-- **Live market structure marks**: confirmed swing pivots are labelled
-  `HH / HL / LH / LL`, the AI levels draw `S`/`R` support and resistance lines,
-  and `BOS` / `CHoCH` levels are drawn as labelled dashed lines. The AI card also
-  carries a `STRUCTURE` row with the same values.
-- **Full-screen chart mode**: the `⛶` control (or the chart's full-screen button)
-  hides the shell and shows only the chart, its AI card and a **one-click
-  Touch / No Touch strip** (`QuickTrade.jsx`). `Esc` or `EXIT ⤡` returns to the
-  desk; the quick strip shares the dock's barrier and stake and quotes both
-  sides live.
-- **Barrier overlay**: the Touch / No Touch barrier and spot are drawn on the
-  price axis, so the distance you are trading is visible while you set it.
-- **Drawings**: horizontal line and trend line. Click the tool in the header,
-  then click the chart. Drawings are stored per symbol and persisted to
-  `localStorage` (`deriv_chart_drawings`). “Pick on chart” also reads the clicked
-  price to set the trade barrier.
-- The view is a horizontal window over the candle buffer — drag to pan, wheel or
-  pinch to zoom, double-click or `⟲` to snap back to the live edge. While at the
-  live edge it follows new candles; panned back it holds its place. The maths
-  lives in `chartView.js` (`visibleWindow` / `zoomWindow` / `panWindow`) and is
-  DOM-free.
-- The `+ Indicator` button opens `IndicatorPicker` (every registry indicator,
-  grouped by panel); each legend entry has an `×`.
-- **AI read** (`aiEngine.js` + `Chart.jsx`). A floating card shows the model's
-  bias, confidence, four factors and nearest levels; see the AI section
-  below. The card collapses to a pill and the `AI READ` chip hides it.
+- `buildRiseFallProposal({ side, stake, ticks, symbol, currency })` → `CALL` /
+  `PUT`, `duration_unit: 't'`, 1–10 ticks.
+- `buildDigitProposal({ side, digit, stake, ticks, symbol, currency })` →
+  `DIGITOVER` / `DIGITUNDER`, `barrier` is the threshold digit, 5–10 ticks.
+- `buildTouchProposal({ side, barrier, stake, duration, unit, symbol, currency })`
+  → `ONETOUCH` / `NOTOUCH`, percentage-derived barrier, minute expiry.
 
-## AI auto and the desk scan
+`terminal.placeRiseFall`, `terminal.placeDigit` and `terminal.placeTouch` guard
+authentication and in-flight proposals, set `lastOrder`, and send the proposal.
+The existing proposal → buy → `proposal_open_contract` path settles all three
+families; positions keep `kind` (`risefall` / `digit` / `touch`), the digit and
+the tick duration.
 
-- **`aiTrader.js` is the gate, not the analyst.** `aiTouchPlan` receives the
-  latest normalized AI insight, spot, the current ticket (stake, duration,
-  unit), the market's modes and the session counters. It returns an order only
-  when every condition holds: AI auto is armed, the session is authorised, the
-  market feed is live, the market offers Touch, no contract is open or in flight, the session trade cap
-  is not reached, the cooldown has elapsed, the read is fresh and not already
-  processed, bias is bullish/bearish, confidence clears `minConfidence`, and the
-  model named a `touch` or `no_touch` side. Touch follows the bias (above when
-  bullish, below when bearish); No Touch puts the barrier against the bias.
-  Barrier distance is `distancePct` when set, otherwise the symbol default
-  (0.25%); No Touch gets at least 0.5% so the venue can quote it.
-- **Arming is session-only.** `synth_ai_auto` persists the confidence gate,
-  trade cap, cooldown and distance, but `enabled` always loads false. Arming
-  requires a logged-in session; it switches the desk to Touch /
-  No Touch. Arming marks the current read as processed, so the first order must
-  come from the next fresh read. Defaults: 72% confidence, 3 trades, 90s cooldown,
-  one contract at a time.
-- **App wiring.** `App.jsx` computes the plan every render and an effect places
-  `terminal.placeTouch` only when `aiPlan.ok`; it records the insight timestamp,
-  increments the trade counter and logs/toasts the action. The gate is rendered
-  in `AiAutoPanel.jsx` at the top of the trade desk with ARM/DISARM, the
-  confidence slider, distance override, trade count and reset. The chart's AI
-  card shows an `AUTO` badge while armed.
-- **The assistant can arm it, never order.** `ASSISTANT_TOOLS` has
-  `set_ai_auto` (enabled, optional `min_confidence`) and
-  `propose_pending_order`, which only stages a stop or limit entry for
-  confirmation. The assistant system prompt keeps execution behind the gate.
-- **`marketWatch.js` is a deterministic scan.** While the watchlist is open,
-  `App.jsx` runs `analyzePriceAction` over every subscribed market every 12s,
-  keeps confirmed/armed/late setups with a bias, and ranks them by quality plus
-  state. `Watchlist.jsx` shows the top five in an `AI WATCH` block; clicking one
-  selects the market for the chart and AI read. It spends no API calls and is
-  not a second trading engine.
+Payout previews use the public gateway in **USD** (`usePayout`). Orders use the
+account currency; the desk converts the USD stake with `convert(stake, 'USD',
+accountCurrency)` before sending.
 
-## Manual Touch / No Touch trading
+## UI
 
-`contracts.js` is the trade vocabulary:
+`App.jsx` is the shell: brand, market select, live quote, feed state, account;
+the 15-tick chart; and the trade desk. `TradeDesk.jsx` shows PULSE detail, a
+stake field, the three family tabs, quote buttons (one-click execution), the
+Touch barrier controls, and the open/settled book. The digit rail under the
+chart shows the last 42 digits, the current digit and a 10-bin histogram; chips
+turn green/red against the active digit contract.
 
-- `TOUCH_SIDES` (`touch` → `ONETOUCH`, `no_touch` → `NOTOUCH`), `TOUCH_UNITS`
-  (minutes / hours / days) and `touchContract`.
-- `deriveBarrier(spot, direction, distance, pipSize)`, `distanceInPrice`,
-  `priceInPoints`, `barrierFromPercent`, `percentFromBarrier`,
-  `buildTouchProposal` and `buildProposal`.
+`Chart.jsx` draws candles, EMA 9/21, the last-price tag and a draggable Touch
+barrier. `chart__plot` is measured separately from the digit rail so pointer
+coordinates and SVG geometry agree. The barrier is only drawn on the Touch tab;
+the digit rule only colours the rail on the Over/Under tab.
 
-**Barrier distance is a percentage of spot, not a pip offset.** Deriv rejects a
-barrier that sits too close to spot (“Barrier must be at least N pips away”), so
-the desk defaults to 0.25% above/below and offers 0.1 / 0.25 / 0.5 / 1 / 2%
-presets. `barrierFromPercent` rounds to the symbol's pip size; “Pick on chart”
-takes an absolute price and the panel shows the implied percentage.
-
-**Payout preview is quoted live.** `usePayout` asks the public gateway for a
-proposal and refreshes on symbol / stake / barrier / duration change. The public
-gateway rejects KES for synthetics (“Invalid payout currency”), so the quote and
-its sizing use the venue's pricing currency (USD when the display currency is
-KES) and the result is presented in shillings via `format.js`. The buttons show
-the quoted payout and the percentage over stake; “No quote” means the venue
-offers no return at that distance (usual for No Touch at a far barrier).
-
-`terminal.js` is the execution state: market data, selection, session
-bookkeeping, proposal → buy → contract settlement, proposal timeout and rolling
-execution-latency stats. It persists the selected market/timeframe and survives
-a reload. Orders come from the manual desk, the full-screen one-click strip or a
-triggered pending order; there is no strategy engine. `useTerminal` owns the
-client, the session restore/refresh and the React snapshot.
-
-### Pending stop / limit entries
-
-`pendingOrders.js` maps four local order types — `buy_stop`, `sell_stop`,
-`buy_limit`, `sell_limit` — to a direction and a trigger side.
-`validatePendingOrder` rejects a trigger on the wrong side of spot (rounded to
-the symbol's pip) and `pendingHit` fires on a cross. `terminal.armPendingOrder`
-persists armed orders in `deriv_pending_orders`; `_scanPending` runs on every
-tick for the order's own symbol (even when another market is selected) and
-places the matching `MULTUP` / `MULTDOWN` market order through `placeMultiplier`.
-It waits while the socket is down or a proposal is in flight, so only one entry
-fires at a time. Pending orders are Multipliers only: the venue has no
-pending-order API, and Touch is an expiring contract. The desk and the
-full-screen strip both show the trigger, percent presets and the pending list.
-An AI proposal is staged behind a confirmation modal in `App.jsx` and is only
-armed when the trader clicks it.
-
-## Price action and live structure
-
-`priceAction.js` is the trade filter, not a forecast. `analyzePriceAction`
-labels confirmed swing structure (HH/HL/LH/LL via pivots that need bars on both
-sides), the last fair-value gap, extension from EMA20 in ATR units, RSI and the
-latest bar's anatomy. It returns `state: wait | armed | confirmed | late`:
-
-- **confirmed** requires price at value (EMA20 ± 0.8 ATR or inside the FVG) and a
-  closed-bar trigger (engulfing, rejection wick, close back through EMA20 or a
-  momentum turn) in the structure's direction.
-- **late** refuses an entry when price is >2.2 ATR from value, RSI is at an
-  extreme, or the trigger candle body is >2.2 ATR. Nothing chases.
-- **armed** means price is at the level but the trigger has not printed; **wait**
-  means the setup is not there.
-- The module also returns the structural target/stop, quality score, the
-  demand/supply zone the chart shades, the latest break-of-structure (`bos`)
-  and change-of-character (`choch`) events, plus `labelSwings` marks so the
-  chart can print `HH / HL / LH / LL` at confirmed pivots. The AI card repeats
-  the same structure read in its `STRUCTURE` row.
-
-Touch contracts settle at expiry; Multipliers have no expiry and are closed with
-a market `sell` from the position row. The “take profit” selector is the **quoted
-payout return at entry**, not an early-exit order. The panel says so.
-
-## Connection layer
-
-- `derivClient.js` — public market socket for ticks/history (no auth);
-  authenticated trading socket for balance, proposals, buys and contracts.
-  Auth ladder: REST accounts → WS `authorize` →
-  `POST /trading/v1/options/accounts/{id}/otp` → direct WS with the OTP URL.
-  `requestContractsFor` (TTL-cached) and `requestPayout` are retained.
-- **Permanent service.** The market socket reconnects forever on a jittered
-  backoff; a watchdog rebuilds a socket silent for 45s. `_installNetHooks()`
-  revives both sockets on `online`, `focus` and `visibilitychange`.
-  `marketHealth()` feeds the status bar; market-state transitions are logged.
-- **Two public market sockets.** Deriv caps one socket at 40 subscriptions, so
-  the 61-market catalogue is spread over `mws` and `mws2`. The second opens only
-  when the queue overflows; lost subscriptions are queued and replayed on
-  reconnect. `marketHealth()` still tracks the primary socket.
-- **Hidden tabs keep ticking.** `ticker.js` runs a shared 1s tick in a Web Worker
-  (window timers are throttled in hidden tabs; worker timers are not), with an
-  interval fallback. Subscribers receive unsubscribe functions.
-- **No self-logout.** `useTerminal` refreshes an OAuth session in place and never
-  clears it on a transient failure; `oauth.js` only clears on a dead grant. The
-  header keys off `state.loggedIn` (session alive), not `state.auth` (socket
-  live), so a reconnect blip reads “reconnecting”, not “logged out”.
-- `oauth.js` — Authorization Code + PKCE. Redirect URI is
-  `<origin>/callback.html`, a static bridge that hands `code`/`state` to the SPA
-  `/callback` route where `main.jsx` completes the exchange. A pasted API token
-  remains as an advanced fallback.
-
-## Currency
-
-The header has a **KES / USD switcher** (`synth_display_currency`). It only
-changes presentation. The placed order uses the account currency; previews are
-quoted in USD because the public gateway rejects KES.
-`format.js` owns the policy: `CURRENCY='KES'`, `DEFAULT_STAKE=0.35`,
-`USD_KES=130`, `convert`, `fmtCurrency`, `kes`, `money(v, accountCurrency,
-displayCurrency)`, `stakeLabel`, `roundMoney` and `venueMin`. `venueMin(currency,
-mode)` returns 0.35 USD / 45.50 KES for Touch and 1 USD / 130 KES for
-Multipliers; the stake field, presets, manual desk and full-screen strip all
-floor at the mode's value. A figure quoted by the exchange in another currency is
-converted for display only.
-
-The barrier on the chart is **draggable**: a hit strip along the barrier line and
-the tag both capture the pointer and call `onBarrierChange`, so dragging locks a
-price and the manual panel shows `LOCKED` instead of following spot. The AI
-`Use` button and `Pick on chart` produce the same locked state.
-
-## UI shell
-
-`App.jsx` is the shell: a slim top bar (brand, markets toggle, feed, KES/USD
-switch, account), the **collapsible** left `Watchlist` (search + grouped rows),
-the chart workspace (symbol block, full timeframe ladder, chart modes, drawing
-tools, bar source, layers, indicator picker, AI toggle, full-screen button) and
-the right **trade desk** with the manual Touch / No Touch controls and open and
-recent contracts. The watch list starts collapsed (`synth_watch_open`) so the
-chart is full width by default. The chart's setup card shows the price-action
-state, quality, target/stop and BOS / CHoCH; a confirmed setup also draws its
-target and demand/supply zone.
-
-`styles.css` is an institutional dark palette with layered depth: page
-`#08090c`, panels `#0c0f13`, hairlines `#1e232c`, up `#33d69f`, down `#ff5c6c`,
-signal `#c9f24d`, Space Grotesk display type and JetBrains Mono numbers. Panels,
-the chart, the AI card and the trade ticket sit on the page with soft shadows
-and inset highlights; the chart keeps the strongest presence.
-
-`StatusBar` shows feed state, symbol, tick rate, tick age, tick count, reconnects,
-import progress, open contracts, session P&L and W/L.
+`styles.css` is a deep-space glass theme: page `#04050a`, glass panels with
+`backdrop-filter`, neon up `#3dffb0`, down `#ff4d7d`, over `#38f5ff`, under
+`#b06bff`, signal `#d8ff4f`. Space Grotesk display type, JetBrains Mono numbers.
+Neon is reserved for live state.
 
 ## Tests and CI
 
-`tests/` uses Node's built-in test runner (no extra dependency).
-`tests/helpers.mjs` builds deterministic tick tapes and a fake client.
+`tests/` uses Node's built-in runner. PULSE-specific suites:
 
-Suites: `symbols.test.mjs` (61-market catalogue, pip sizes, modes and ladders),
-  `marketStore.test.mjs`, `indicators.test.mjs`, `quant.test.mjs`,
-`volume.test.mjs`, `studies.test.mjs` (registry → study → series resolution),
-`priceAction.test.mjs` (structure, swing labels, FVG, confirmed/armed/late, no
-look-ahead), `chartView.test.mjs` (windowing plus right-margin clamping),
-`contracts.test.mjs` (touch mapping, barrier derivation,
-percentage round-trip, proposal), `pendingOrders.test.mjs` (stop/limit geometry
-and trigger crossing), `money.test.mjs` (KES/USD display, venue
-minimum), `aiFallback.test.mjs` (Gemini → local fallback),
-`aiTrader.test.mjs` (confidence/risk gate, barrier side, cooldowns and staleness),
-`marketWatch.test.mjs` (setup scoring and ranking),
-`terminal.test.mjs` (manual execution state, session bookkeeping,
-touch and Multiplier proposals and market-sell closing) and
-`connection.test.mjs` (reconnect loop, stream health, `close()` and second-socket
-overflow against a stub WebSocket).
+- `digits.test.mjs` — last-digit precision, counts, over/under hit rules, z-score,
+  recommendations, payout maths.
+- `signalEngine.test.mjs` — warming-up guard, uptrend/downtrend/flat bias,
+  Rise/Fall routing, Touch direction, digit integration.
+- `digitTrades.test.mjs` — proposal builders and terminal execution/settlement
+  for Rise/Fall and Over/Under.
+
+Existing suites remain green: `symbols`, `marketStore`, `indicators`, `quant`,
+`volume`, `studies`, `priceAction`, `chartView`, `contracts`, `pendingOrders`,
+`money`, `aiFallback`, `aiTrader`, `marketWatch`, `terminal`, `connection`.
+
+CI (`.github/workflows/ci.yml`) runs `npm test --workspace=deriv-replica` and
+`npm run build --workspace=deriv-replica` on Node 20. Run both before pushing.
 
 ## Deployment (Vercel)
 
-`vercel.json` runs `scripts/build-site.sh`, which builds `deriv-replica` and
-assembles `public_out/` with the build at the root and `callback.html` alongside
-it. The only rewrite sends non-asset paths to `/index.html`; `callback.html` is a
-real static file. `vite.config.js` keeps `base: '/'`. The build uses `npm ci`, so
-lockfile drift fails loudly. Vite 8 requires Node ≥ 20.19 / 22.12; the version is
-pinned in `.nvmrc` and `deriv-replica/package.json` (`engines.node`) — do not
-remove those pins. Only `master` produces a Production deployment; branches get
-Previews. `node_modules/`, `dist/` and `public_out/` are gitignored.
+`vercel.json` runs `scripts/build-site.sh`, which installs at the workspace root,
+builds `deriv-replica` and assembles `public_out/` with the build at the root and
+`callback.html` alongside it. Only `master` produces a Production deployment;
+branches get Previews. `node_modules/`, `dist/` and `public_out/` are ignored.
+Node is pinned in `.nvmrc` and `deriv-replica/package.json` (`engines.node`);
+do not remove those pins.
