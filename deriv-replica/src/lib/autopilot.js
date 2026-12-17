@@ -66,6 +66,7 @@ export const EST_PAYOUT = Object.freeze({
 });
 
 const FAMILIES = ['risefall', 'digits', 'touch'];
+const FAMILY_NAMES = { risefall: 'Rise/Fall', digits: 'Over/Under', touch: 'Touch/No Touch' };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const num = (v, fallback) => (Number.isFinite(+v) ? +v : fallback);
 const isNum = v => v != null && Number.isFinite(+v);
@@ -137,11 +138,45 @@ export function effectiveConfig(config, accountType = 'demo') {
   return { ...base, ...base.real, real: base.real, enabled: base.enabled, realArmed: base.realArmed };
 }
 
+export function laneTradeCap(cfg) {
+  return Math.max(1, Math.ceil((cfg?.maxTrades || AUTOPILOT_DEFAULTS.maxTrades) / FAMILIES.length));
+}
+
 function emptySession() {
   return {
     startedAt: 0, trades: 0, wins: 0, losses: 0, pnl: 0,
     consecutiveLosses: 0, halted: false, haltReason: '', lastTradeAt: 0,
   };
+}
+
+export function normalizeFamily(family) {
+  if (family === 'digit') return 'digits';
+  return FAMILIES.includes(family) ? family : null;
+}
+
+function emptyLane() {
+  return {
+    trades: 0, wins: 0, losses: 0, pnl: 0,
+    consecutiveLosses: 0, halted: false, haltReason: '', lastTradeAt: 0,
+  };
+}
+
+function emptyLanes() {
+  return { risefall: emptyLane(), digits: emptyLane(), touch: emptyLane() };
+}
+
+function normalizeLane(raw) {
+  const lane = { ...emptyLane(), ...(raw && typeof raw === 'object' ? raw : {}) };
+  lane.trades = Math.max(0, Math.round(num(lane.trades, 0)));
+  lane.wins = Math.max(0, Math.round(num(lane.wins, 0)));
+  lane.losses = Math.max(0, Math.round(num(lane.losses, 0)));
+  lane.pnl = num(lane.pnl, 0);
+  lane.consecutiveLosses = Math.max(0, Math.round(num(lane.consecutiveLosses, 0)));
+  lane.halted = !!lane.halted;
+  lane.haltReason = String(lane.haltReason || '');
+  lane.lastTradeAt = num(lane.lastTradeAt, 0);
+  lane.trades = Math.max(lane.trades, lane.wins + lane.losses);
+  return lane;
 }
 
 export function defaultLearning(now = Date.now()) {
@@ -153,6 +188,7 @@ export function defaultLearning(now = Date.now()) {
     threshold: AUTOPILOT_DEFAULTS.minConfidence,
     stakeFactor: 1,
     session: emptySession(),
+    lanes: emptyLanes(),
     daily: { date: dayKey(now), trades: 0, wins: 0, losses: 0, pnl: 0 },
     totals: { trades: 0, wins: 0, losses: 0, pnl: 0 },
     mistakes: [],
@@ -181,6 +217,8 @@ export function normalizeLearning(raw, now = Date.now()) {
   out.session.halted = !!out.session.halted;
   out.session.haltReason = String(out.session.haltReason || '');
   out.session.lastTradeAt = num(out.session.lastTradeAt, 0);
+  out.lanes = {};
+  for (const f of FAMILIES) out.lanes[f] = normalizeLane(raw.lanes?.[f]);
   const today = dayKey(now);
   out.daily = raw.daily?.date === today
     ? { ...base.daily, ...raw.daily }
@@ -359,6 +397,7 @@ export function autopilotDecision({
   learning,
   config,
   accountType = 'demo',
+  family = null,
   loggedIn = false,
   auth = false,
   openCount = 0,
@@ -380,10 +419,16 @@ export function autopilotDecision({
     return { ok: false, state: 'real-guard', reason: 'Confirm real-money trading before arming.' };
   }
   if (!feedLive) return { ok: false, state: 'feed', reason: 'Waiting for a fresh market feed.' };
+  const laneKey = normalizeFamily(family);
+  const lane = laneKey ? state.lanes[laneKey] : null;
   if (state.session.halted) return { ok: false, state: 'halted', reason: state.session.haltReason || 'Autopilot halted.' };
-  if (openCount >= cfg.maxOpen) return { ok: false, state: 'open', reason: `Waiting for ${openCount} open contract${openCount === 1 ? '' : 's'}.` };
+  if (lane?.halted) return { ok: false, state: 'lane-halted', reason: lane.haltReason || `${FAMILY_NAMES[laneKey]} lane halted.` };
+  if (openCount >= cfg.maxOpen) return { ok: false, state: 'open', reason: `${FAMILY_NAMES[laneKey] || 'Autopilot'} waiting for ${openCount} open contract${openCount === 1 ? '' : 's'}.` };
   if (inFlight > 0) return { ok: false, state: 'flight', reason: 'A proposal is already in flight.' };
   if (state.session.trades >= cfg.maxTrades) return { ok: false, state: 'limit', reason: `Session trade cap reached (${state.session.trades}/${cfg.maxTrades}).` };
+  if (lane && lane.trades >= laneTradeCap(cfg)) {
+    return { ok: false, state: 'lane-limit', reason: `${FAMILY_NAMES[laneKey]} lane cap reached (${lane.trades}/${laneTradeCap(cfg)}).` };
+  }
   const lossLimit = convert(cfg.maxSessionLoss, 'USD', currency);
   const dailyLimit = convert(cfg.maxDailyLoss, 'USD', currency);
   const target = convert(cfg.takeProfit, 'USD', currency);
@@ -391,9 +436,10 @@ export function autopilotDecision({
   if (state.daily.pnl <= -dailyLimit) return { ok: false, state: 'daily-limit', reason: `Daily loss limit reached (${state.daily.pnl.toFixed(2)} ${currency}).` };
   if (state.session.consecutiveLosses >= cfg.maxConsecutiveLosses) return { ok: false, state: 'streak', reason: `${state.session.consecutiveLosses} consecutive losses — cooling down.` };
   if (target > 0 && state.session.pnl >= target) return { ok: false, state: 'target', reason: `Session profit target reached (+${state.session.pnl.toFixed(2)} ${currency}).` };
-  if (state.session.lastTradeAt && now - state.session.lastTradeAt < cfg.cooldownSec * 1000) {
-    const wait = Math.ceil((cfg.cooldownSec * 1000 - (now - state.session.lastTradeAt)) / 1000);
-    return { ok: false, state: 'cooldown', reason: `Cooling down ${wait}s.` };
+  const lastTradeAt = lane ? lane.lastTradeAt : state.session.lastTradeAt;
+  if (lastTradeAt && now - lastTradeAt < cfg.cooldownSec * 1000) {
+    const wait = Math.ceil((cfg.cooldownSec * 1000 - (now - lastTradeAt)) / 1000);
+    return { ok: false, state: 'cooldown', reason: `${FAMILY_NAMES[laneKey] || 'Autopilot'} cooling down ${wait}s.` };
   }
 
   const threshold = clamp(Math.max(cfg.minConfidence, state.threshold), 50, 92);
@@ -404,6 +450,7 @@ export function autopilotDecision({
       symbol: row.symbol, price: row.price, pip: row.pip, pulse: row.pulse, now, learning: state,
     });
     for (const c of built) {
+      if (laneKey && c.family !== laneKey) continue;
       if (!cfg.families.includes(c.family)) continue;
       if (c.skip) continue;
       if (c.ev < cfg.minEdge) continue;
@@ -434,6 +481,7 @@ export function autopilotDecision({
   return {
     ok: true,
     state: 'trade',
+    family: best.family,
     reason: `${best.strategy || 'A+ SETUP'} · ${best.label} ${best.symbol} · ${(best.prob * 100).toFixed(1)}% hit · EV ${(best.ev * 100).toFixed(0)}% · score ${best.score.toFixed(1)}`,
     candidate: best,
     stake: +stake.toFixed(2),
@@ -487,7 +535,7 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
   const currency = trade.currency || 'USD';
   const won = !!trade.won;
   const profit = num(trade.profit, 0);
-  const family = trade.family || String(trade.strategyKey || trade.key || '').split(':')[0] || 'digits';
+  const family = normalizeFamily(trade.family) || normalizeFamily(String(trade.strategyKey || trade.key || '').split(':')[0]) || 'digits';
   const key = trade.strategyKey || trade.key || `${family}:unknown`;
   const symbol = trade.symbol || 'unknown';
 
@@ -497,6 +545,18 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
   next.session.trades = Math.max(next.session.trades, next.session.wins + next.session.losses);
   next.session.pnl += profit;
   next.session.consecutiveLosses = won ? 0 : next.session.consecutiveLosses + 1;
+
+  const lane = next.lanes[family];
+  lane.wins += won ? 1 : 0;
+  lane.losses += won ? 0 : 1;
+  lane.trades = Math.max(lane.trades, lane.wins + lane.losses);
+  lane.pnl += profit;
+  lane.consecutiveLosses = won ? 0 : lane.consecutiveLosses + 1;
+  lane.lastTradeAt = now;
+  if (lane.consecutiveLosses >= cfg.maxConsecutiveLosses) {
+    lane.halted = true;
+    lane.haltReason = `${FAMILY_NAMES[family]} lane stopped after ${lane.consecutiveLosses} losses.`;
+  }
 
   next.totals.trades += 1;
   next.totals.wins += won ? 1 : 0;
@@ -541,10 +601,7 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
 
   const lossLimit = convert(cfg.maxSessionLoss, 'USD', currency);
   const dailyLimit = convert(cfg.maxDailyLoss, 'USD', currency);
-  if (next.session.consecutiveLosses >= cfg.maxConsecutiveLosses) {
-    next.session.halted = true;
-    next.session.haltReason = `${next.session.consecutiveLosses} consecutive losses — review the read before re-arming.`;
-  } else if (next.session.pnl <= -lossLimit) {
+  if (next.session.pnl <= -lossLimit) {
     next.session.halted = true;
     next.session.haltReason = `Session loss limit hit (${next.session.pnl.toFixed(2)} ${currency}).`;
   } else if (next.daily.pnl <= -dailyLimit) {
@@ -594,7 +651,7 @@ export class Autopilot {
     this._busy = false;
     this._lastScan = 0;
     this._seenReports = new Set();
-    this._pending = null;
+    this._pending = {};
     this._accountType = 'demo';
     this._currency = 'USD';
     this._balance = 0;
@@ -661,6 +718,8 @@ export class Autopilot {
     this.config.realArmed = this._accountType === 'real';
     this.learning.session = { ...emptySession(), startedAt: this.now() };
     this.learning.session.halted = false;
+    this.learning.lanes = emptyLanes();
+    this._pending = {};
     this._status = {
       state: 'armed',
       reason: `Scanning ${DIGIT_MARKETS.length} markets for A+ setups${this._accountType === 'real' ? ' · REAL' : ' · demo'}.`,
@@ -687,7 +746,7 @@ export class Autopilot {
     this._seenReports = new Set((this.terminal?.reports || [])
       .filter(r => r.source === 'autopilot')
       .map(r => r.id));
-    this._pending = null;
+    this._pending = {};
     this._status = this.config.enabled
       ? { state: 'armed', reason: 'Learning reset — scanning again.' }
       : { state: 'off', reason: 'Autopilot is off.' };
@@ -716,12 +775,24 @@ export class Autopilot {
       accountType: this._accountType,
       currency: this._currency,
       balance: this._balance,
-      pending: this._pending,
+      pending: Object.values(this._pending)[0] || null,
+      pendings: { ...this._pending },
+      openByFamily: this._openByFamily(),
       threshold: clamp(Math.max(cfg.minConfidence, this.learning.threshold), 50, 92),
     };
   }
 
   save() { saveAutopilot(this.config, this.learning); }
+
+  _openByFamily() {
+    const out = { risefall: 0, digits: 0, touch: 0 };
+    for (const p of this.terminal?.positions || []) {
+      if (p.source !== 'autopilot') continue;
+      const f = normalizeFamily(p.kind);
+      if (f) out[f] += 1;
+    }
+    return out;
+  }
 
   _state() {
     const s = this.terminal?.snapshot?.();
@@ -753,14 +824,6 @@ export class Autopilot {
       const s = this.terminal?.snapshot?.();
       if (!s) return;
       this.setAccount(s.accountType, s.currency, s.balance, s.loggedIn);
-      if (this._pending) {
-        if (now - this._pending.at < 10 * 60e3) {
-          this._status = { state: 'open', reason: `Waiting for ${this._pending.label} ${this._pending.symbol}.` };
-          this.emit('state', this.snapshot());
-          return;
-        }
-        this._pending = null;
-      }
       const health = s.market || {};
       const marketData = [];
       for (const sym of DIGIT_MARKETS) {
@@ -781,66 +844,92 @@ export class Autopilot {
           });
         } catch (e) { /* one bad market must not stop the scan */ }
       }
-      const decision = autopilotDecision({
-        marketData,
-        learning: this.learning,
-        config: this.config,
-        accountType: this._accountType,
-        loggedIn: !!s.loggedIn,
-        auth: !!s.auth,
-        openCount: s.positions?.length || 0,
-        inFlight: s.inFlight || 0,
-        balance: s.balance || 0,
-        feedLive: !!health.connected && (health.age == null || health.age < 5000),
-        currency: s.currency || 'USD',
-        now,
-      });
-      this._lastDecision = { at: now, ...decision };
-      this._recordDecision(now, decision);
-      if (!decision.ok) {
-        this._status = { state: decision.state, reason: decision.reason };
-        this.save();
-        this.emit('state', this.snapshot());
-        return;
-      }
-      const c = decision.candidate;
-      const common = {
-        symbol: c.symbol,
-        stake: decision.stake,
-        source: 'autopilot',
-        strategyKey: c.key,
-        confidence: c.confidence,
-        payout: c.payout,
-      };
-      let placed = false;
-      if (c.family === 'risefall') {
-        placed = this.terminal.placeRiseFall({ side: c.side, ticks: c.ticks || this.config.ticks, ...common });
-      } else if (c.family === 'digits') {
-        placed = this.terminal.placeDigit({ side: c.side, digit: c.digit, ...common });
-      } else if (c.family === 'touch') {
-        placed = this.terminal.placeTouch({
-          side: c.side, barrier: c.barrier, duration: c.duration || this.config.touchDuration,
-          unit: c.unit || 'm', ...common,
+
+      const openByFamily = this._openByFamily();
+      const proposalsInFlight = s.proposalsInFlight ?? (s.inFlight ? 1 : 0);
+      const families = FAMILIES.filter(f => this.config.families.includes(f));
+      let last = null;
+      let placed = null;
+
+      for (const family of families) {
+        const pending = this._pending[family];
+        if (pending) {
+          if (now - pending.at < 10 * 60e3) {
+            last = { state: 'open', family, reason: `${FAMILY_NAMES[family]} waiting for ${pending.label} ${pending.symbol}.` };
+            continue;
+          }
+          delete this._pending[family];
+        }
+        const decision = autopilotDecision({
+          marketData,
+          learning: this.learning,
+          config: this.config,
+          accountType: this._accountType,
+          family,
+          loggedIn: !!s.loggedIn,
+          auth: !!s.auth,
+          openCount: openByFamily[family] || 0,
+          inFlight: proposalsInFlight,
+          balance: s.balance || 0,
+          feedLive: !!health.connected && (health.age == null || health.age < 5000),
+          currency: s.currency || 'USD',
+          now,
         });
-      }
-      if (!placed) {
+        this._lastDecision = { at: now, ...decision };
+        this._recordDecision(now, decision);
+        if (!decision.ok) { last = decision; continue; }
+
+        const c = decision.candidate;
+        const common = {
+          symbol: c.symbol,
+          stake: decision.stake,
+          source: 'autopilot',
+          strategyKey: c.key,
+          confidence: c.confidence,
+          payout: c.payout,
+        };
+        let ok = false;
+        if (c.family === 'risefall') {
+          ok = this.terminal.placeRiseFall({ side: c.side, ticks: c.ticks || this.config.ticks, ...common });
+        } else if (c.family === 'digits') {
+          ok = this.terminal.placeDigit({ side: c.side, digit: c.digit, ...common });
+        } else if (c.family === 'touch') {
+          ok = this.terminal.placeTouch({
+            side: c.side, barrier: c.barrier, duration: c.duration || this.config.touchDuration,
+            unit: c.unit || 'm', ...common,
+          });
+        }
+        if (!ok) {
+          this.learning.session.lastTradeAt = now;
+          this.learning.lanes[family].lastTradeAt = now;
+          last = { state: 'rejected', family, reason: `Venue did not accept ${c.label} on ${c.symbol}.` };
+          continue;
+        }
+
+        this._pending[family] = { ...c, stake: decision.stake, at: now };
+        this.learning.session.trades += 1;
         this.learning.session.lastTradeAt = now;
-        this._status = { state: 'rejected', reason: `Venue did not accept ${c.label} on ${c.symbol}.` };
-        this.save();
-        this.emit('state', this.snapshot());
-        return;
+        this.learning.lanes[family].trades += 1;
+        this.learning.lanes[family].lastTradeAt = now;
+        this.learning.lastTradeAt = now;
+        placed = { family, candidate: c, stake: decision.stake };
+        last = {
+          state: 'trade',
+          family,
+          reason: `Placed ${c.label} on ${c.symbol} · ${(c.prob * 100).toFixed(1)}% hit · EV ${(c.ev * 100).toFixed(0)}% · ${decision.stake.toFixed(2)} ${s.currency || 'USD'}`,
+        };
+        // The trading socket serializes proposals; one lane fills per scan.
+        break;
       }
-      this._pending = { ...c, stake: decision.stake, at: now };
-      this.learning.session.trades += 1;
-      this.learning.session.lastTradeAt = now;
-      this.learning.lastTradeAt = now;
-      this._status = {
-        state: 'trade',
-        reason: `Placed ${c.label} on ${c.symbol} · ${(c.prob * 100).toFixed(1)}% hit · EV ${(c.ev * 100).toFixed(0)}% · ${decision.stake.toFixed(2)} ${s.currency || 'USD'}`,
-      };
+
+      if (!last) last = { state: 'wait', reason: 'No contract lane is enabled.' };
+      this._status = { state: last.state, reason: last.reason };
+      if (placed) {
+        const c = placed.candidate;
+        this.terminal?.log?.(`[AI] ${c.label} ${c.symbol} · ${placed.stake.toFixed(2)} ${s.currency || 'USD'} · ${(c.prob * 100).toFixed(1)}% · EV ${(c.ev * 100).toFixed(0)}%`, 's');
+        this.terminal?.toast?.(`Autopilot: ${c.label} ${c.symbol}`, 'info');
+      }
       this.save();
-      this.terminal?.log?.(`[AI] ${c.label} ${c.symbol} · ${decision.stake.toFixed(2)} ${s.currency || 'USD'} · ${(c.prob * 100).toFixed(1)}% · EV ${(c.ev * 100).toFixed(0)}%`, 's');
-      this.terminal?.toast?.(`Autopilot: ${c.label} ${c.symbol}`, 'info');
       this.emit('state', this.snapshot());
     } finally {
       this._busy = false;
@@ -853,6 +942,7 @@ export class Autopilot {
       at: now,
       state: decision.state,
       reason: decision.reason,
+      family: decision.family || c?.family || null,
       key: c?.key || null,
       symbol: c?.symbol || null,
       label: c?.label || null,
@@ -876,27 +966,32 @@ export class Autopilot {
       if (this._seenReports.size > 300) {
         this._seenReports = new Set([...this._seenReports].slice(-150));
       }
-      const pending = this._pending && (this._pending.key === r.strategyKey || !r.strategyKey)
-        ? this._pending
-        : null;
+      const family = normalizeFamily(r.strategyKey?.split(':')[0]) || normalizeFamily(r.family);
+      const pending = family
+        ? this._pending[family]
+        : Object.values(this._pending).find(p => !r.strategyKey || p.key === r.strategyKey) || null;
       const trade = {
         ...(pending || {}),
         ...r,
         key: r.strategyKey || pending?.key,
-        family: r.strategyKey?.split(':')[0] || pending?.family,
+        family: family || pending?.family,
         strategyKey: r.strategyKey || pending?.key,
         accountType: this._accountType,
         currency: r.currency || this._currency,
       };
       const { learning, mistake } = applyTradeResult(this.learning, trade, this.config, this.now());
       this.learning = learning;
-      this._pending = null;
+      if (family) delete this._pending[family];
+      else if (pending) delete this._pending[pending.family];
+      const lane = family ? this.learning.lanes[family] : null;
       this._status = this.learning.session.halted
         ? { state: 'halted', reason: this.learning.session.haltReason }
-        : {
-          state: r.won ? 'win' : 'loss',
-          reason: `${r.won ? 'WIN' : 'LOSS'} ${r.profit >= 0 ? '+' : ''}${Number(r.profit || 0).toFixed(2)} ${r.symbol}${mistake ? ` · learned: ${mistake.reason}` : ''}`,
-        };
+        : lane?.halted
+          ? { state: 'lane-halted', reason: lane.haltReason }
+          : {
+            state: r.won ? 'win' : 'loss',
+            reason: `${r.won ? 'WIN' : 'LOSS'} ${r.profit >= 0 ? '+' : ''}${Number(r.profit || 0).toFixed(2)} ${r.symbol}${mistake ? ` · learned: ${mistake.reason}` : ''}`,
+          };
       this.save();
       this.terminal?.log?.(`[AI] ${r.won ? 'WIN' : 'LOSS'} ${Number(r.profit || 0) >= 0 ? '+' : ''}${Number(r.profit || 0).toFixed(2)} ${r.symbol}${mistake ? ` · ${mistake.reason}` : ''}`, r.won ? 's' : 'e');
       this.emit('state', this.snapshot());

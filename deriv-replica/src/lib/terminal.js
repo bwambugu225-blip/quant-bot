@@ -185,6 +185,7 @@ export class Terminal {
       pendingOrders: this.pendingOrders,
       pendingCount: this.pendingOrders.length,
       inFlight: this.activeContracts.size,
+      proposalsInFlight: this.activeContracts.has('sending') || this.activeContracts.has('pending') ? 1 : 0,
       market: this.client?.marketHealth ? this.client.marketHealth() : null,
       ticks: this.store.tickCount(this.selectedSymbol),
       importTicks: IMPORT_TICKS,

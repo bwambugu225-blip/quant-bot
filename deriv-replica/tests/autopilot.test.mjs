@@ -180,7 +180,7 @@ test('a loss records the mistake and raises the bar', () => {
   assert.equal(next.mistakes[0].reason, 'digit noise');
 });
 
-test('two losses cool the strategy down and the configured streak halts the bot', () => {
+test('two losses halt only that contract lane', () => {
   const cfg = { ...AUTOPILOT_DEFAULTS, enabled: true, maxConsecutiveLosses: 2 };
   let state = learning();
   const trade = {
@@ -193,7 +193,10 @@ test('two losses cool the strategy down and the configured streak halts the bot'
   result = applyTradeResult(state, trade, cfg, NOW + 1000);
   state = result.learning;
   assert.equal(state.session.consecutiveLosses, 2);
-  assert.equal(state.session.halted, true);
+  assert.equal(state.session.halted, false);
+  assert.equal(state.lanes.risefall.halted, true);
+  assert.equal(state.lanes.digits.halted, false);
+  assert.equal(state.lanes.touch.halted, false);
   assert.ok(state.strategies['risefall:rise'].cooldownUntil > NOW);
 });
 
@@ -248,7 +251,8 @@ test('the controller scans, places a digit order and learns from the settlement'
   assert.equal(terminal.positions.length, 1);
 
   terminal._onContract({ contract_id: 9001, status: 'won', profit: 0.95, is_sold: 1 });
-  assert.equal(engine._pending, null);
+  assert.deepEqual(engine._pending, {});
+  assert.equal(engine.learning.lanes.digits.wins, 1);
   assert.equal(engine.learning.totals.trades, 1);
   assert.equal(engine.learning.totals.wins, 1);
   assert.ok(engine.learning.weights.digits > 1);
@@ -343,4 +347,23 @@ test('the A+ filter refuses B-grade, armed and weak-skew setups', () => {
   });
   const rows = candidatesForMarket({ symbol: 'R_75', price: 1000, pip: 4, pulse: weak, now: NOW, learning: learning() });
   assert.equal(rows.length, 0);
+});
+
+test('the family gate selects each contract lane independently', () => {
+  for (const family of ['risefall', 'digits', 'touch']) {
+    const out = decision({ family });
+    assert.equal(out.ok, true, `${family} should have an order`);
+    assert.equal(out.candidate.family, family);
+  }
+});
+
+test('a halted lane does not stop the other contract lanes', () => {
+  const halted = learning({
+    lanes: {
+      digits: { halted: true, haltReason: 'Over/Under lane stopped after 2 losses.' },
+    },
+  });
+  assert.equal(decision({ family: 'digits', learning: halted }).state, 'lane-halted');
+  assert.equal(decision({ family: 'risefall', learning: halted }).ok, true);
+  assert.equal(decision({ family: 'touch', learning: halted }).ok, true);
 });

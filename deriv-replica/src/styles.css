@@ -1012,3 +1012,14 @@ input, select { font-family: inherit; font-variant-numeric: tabular-nums; }
 }
 .auto__note { margin: -2px 0 0; font-size: 8px; line-height: 1.4; color: var(--mute); }
 .desk__fixed { color: var(--over); font-size: 9px; letter-spacing: .12em; }
+.auto__pending--list { flex-direction: column; align-items: stretch; gap: 4px; }
+.auto__pending-row { display: flex; align-items: center; gap: 7px; }
+.auto__lanes { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.auto__lanes-head { display: flex; justify-content: space-between; font-size: 7px; letter-spacing: .16em; color: var(--mute); margin-bottom: 3px; }
+.auto__lane { display: grid; grid-template-columns: 62px 34px 1fr auto; align-items: center; gap: 7px; padding: 4px 0; border-bottom: 1px solid rgba(132, 180, 255, .05); }
+.auto__lane > span { font-size: 7px; letter-spacing: .1em; color: var(--dim); }
+.auto__lane > b { font-family: var(--mono); font-size: 8px; font-weight: 500; color: var(--text); }
+.auto__lane > em { font-style: normal; font-family: var(--mono); font-size: 7px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.auto__lane > i { font-style: normal; font-size: 7px; letter-spacing: .1em; color: var(--mute); }
+.auto__lane.is-open > i { color: var(--signal); }
+.auto__lane.is-halted > i { color: var(--down); }

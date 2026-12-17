@@ -158,7 +158,9 @@ accountCurrency)` before sending.
 the 15-tick chart; and the trade desk. `TradeDesk.jsx` shows PULSE detail, a
 stake field, the three family tabs, quote buttons (one-click execution), the
 Touch barrier controls, and the open/settled book. The Over/Under tab shows a
-fixed `1 TICK` badge instead of a tick selector. The digit rail under the
+fixed `1 TICK` badge instead of a tick selector. `AutopilotPanel.jsx` also
+shows the three independent contract lanes with their own trade counts, W/L,
+P&L and state (`READY` / `LEARNING` / `OPEN` / `HALTED`). The digit rail under the
 chart shows the last 42 digits, the current digit and a 10-bin histogram; chips
 turn green/red against the active digit contract.
 
@@ -211,6 +213,12 @@ split into a pure decision/learning half and a controller:
   the digit stats.
   Each candidate carries probability, conservative payout estimate, EV, weight
   and score.
+- The autopilot runs **three independent contract lanes**: Rise/Fall, Over/Under
+  and Touch/No Touch. Each lane has its own pending order, open-contract check,
+  per-lane trade cap, cooldown and consecutive-loss halt, so a bad Over/Under
+  run does not stop Rise/Fall. Account-level session and daily loss caps still
+  stop every lane. The trading socket serializes proposals, so one lane fills
+  per scan and the other lanes fill on later scans.
 - The autopilot is **A+ only**, not a trade-everything scanner:
   Rise/Fall needs a confirmed structure, an A/A+ PULSE grade, aligned trend and
   momentum, and at least 78% Rise/Fall confluence. Touch needs confirmed

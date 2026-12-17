@@ -20,6 +20,8 @@ const STATE_LABELS = {
   'daily-limit': 'DAILY CAP',
   streak: 'STREAK',
   halted: 'HALTED',
+  'lane-halted': 'LANE HALTED',
+  'lane-limit': 'LANE CAP',
   target: 'TARGET',
   balance: 'BALANCE',
   rejected: 'REJECTED',
@@ -73,6 +75,10 @@ export default function AutopilotPanel({
   const best = bestMarket(learning.markets);
   const worst = worstMarket(learning.markets);
   const pending = snap.pending;
+  const pendings = Object.values(snap.pendings || (pending ? { [pending.family]: pending } : {}));
+  const lanes = learning.lanes || {};
+  const openByFamily = snap.openByFamily || {};
+  const laneCap = Math.max(1, Math.ceil((cfg.maxTrades || 12) / 3));
   const lastDecision = snap.lastDecision;
 
   const arm = () => {
@@ -148,11 +154,33 @@ export default function AutopilotPanel({
         </div>
       </div>
 
-      {pending && (
-        <div className="auto__pending">
-          <span>LIVE</span>
-          <b>{pending.label} · {pending.symbol}</b>
-          <em>{pending.confidence}% · EV {(pending.ev * 100).toFixed(0)}%</em>
+      <div className="auto__lanes">
+        <div className="auto__lanes-head"><span>CONTRACT LANES</span><span>INDEPENDENT</span></div>
+        {['risefall', 'digits', 'touch'].map(family => {
+          const lane = lanes[family] || {};
+          const open = openByFamily[family] || 0;
+          const halted = !!lane.halted;
+          const state = halted ? 'HALTED' : open ? 'OPEN' : lane.trades ? 'LEARNING' : 'READY';
+          return (
+            <div className={`auto__lane${open ? ' is-open' : ''}${halted ? ' is-halted' : ''}`} key={family}>
+              <span>{FAMILY_LABELS[family]}</span>
+              <b>{lane.trades || 0}/{laneCap}</b>
+              <em>{lane.wins || 0}W/{lane.losses || 0}L · {fmtCurrency(lane.pnl || 0, snap.currency || 'USD')}</em>
+              <i>{state}</i>
+            </div>
+          );
+        })}
+      </div>
+
+      {!!pendings.length && (
+        <div className="auto__pending auto__pending--list">
+          {pendings.map(p => (
+            <div className="auto__pending-row" key={`${p.family}:${p.key}`}>
+              <span>{FAMILY_LABELS[p.family] || 'LIVE'}</span>
+              <b>{p.label} · {p.symbol}</b>
+              <em>{p.confidence}% · EV {(p.ev * 100).toFixed(0)}%</em>
+            </div>
+          ))}
         </div>
       )}
 
