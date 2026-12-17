@@ -33,6 +33,64 @@ export const MULTIPLIER_SIDES = [
   { id: 'down', label: 'Short', contract: 'MULTDOWN' },
 ];
 
+// Rise/Fall is a one-tick-direction contract: CALL wins if the exit spot is
+// above entry, PUT if below. It settles on tick duration, like digits.
+export const RISE_FALL_SIDES = [
+  { id: 'rise', label: 'Rise', contract: 'CALL' },
+  { id: 'fall', label: 'Fall', contract: 'PUT' },
+];
+
+// Over/Under settles on the last digit. The barrier is the threshold digit:
+// DIGITOVER 2 wins on 3…9; DIGITUNDER 7 wins on 0…6.
+export const DIGIT_SIDES = [
+  { id: 'over', label: 'Over', contract: 'DIGITOVER' },
+  { id: 'under', label: 'Under', contract: 'DIGITUNDER' },
+];
+
+export const RISE_FALL_MIN_TICKS = 1;
+export const RISE_FALL_MAX_TICKS = 10;
+export const DIGIT_MIN_TICKS = 5;
+export const DIGIT_MAX_TICKS = 10;
+
+export function riseFallContract(side) {
+  return (RISE_FALL_SIDES.find(s => s.id === side) || RISE_FALL_SIDES[0]).contract;
+}
+
+export function digitContract(side) {
+  return (DIGIT_SIDES.find(s => s.id === side) || DIGIT_SIDES[0]).contract;
+}
+
+function clampTicks(ticks, lo, hi) {
+  return Math.max(lo, Math.min(hi, Math.round(Number(ticks) || lo)));
+}
+
+export function buildRiseFallProposal({ side, stake, ticks = 5, symbol, currency = CURRENCY }) {
+  return {
+    contract_type: riseFallContract(side),
+    underlying_symbol: symbol,
+    amount: +(+stake).toFixed(2),
+    basis: 'stake',
+    currency,
+    duration: clampTicks(ticks, RISE_FALL_MIN_TICKS, RISE_FALL_MAX_TICKS),
+    duration_unit: 't',
+  };
+}
+
+export function buildDigitProposal({ side, digit, stake, ticks = 5, symbol, currency = CURRENCY }) {
+  const d = Math.round(Number(digit));
+  if (!Number.isInteger(d) || d < 0 || d > 9) throw new RangeError('Digit barrier must be 0–9');
+  return {
+    contract_type: digitContract(side),
+    underlying_symbol: symbol,
+    amount: +(+stake).toFixed(2),
+    basis: 'stake',
+    currency,
+    duration: clampTicks(ticks, DIGIT_MIN_TICKS, DIGIT_MAX_TICKS),
+    duration_unit: 't',
+    barrier: String(d),
+  };
+}
+
 export function multiplierContract(side) {
   return (MULTIPLIER_SIDES.find(s => s.id === side) || MULTIPLIER_SIDES[0]).contract;
 }

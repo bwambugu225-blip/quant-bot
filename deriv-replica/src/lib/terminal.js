@@ -5,8 +5,9 @@
 // transport; this layer routes its messages into the store, builds a touch
 // proposal, and tracks the contract from proposal → buy → settlement.
 import { MarketStore, IMPORT_TICKS, HISTORY_PAGE } from './marketStore.js';
-import { SYMBOLS, decimalsFor } from './symbols.js';
-import { buildTouchProposal, buildMultiplierProposal, touchContract } from './contracts.js';
+import { DIGIT_MARKETS } from './digits.js';
+import { decimalsFor } from './symbols.js';
+import { buildTouchProposal, buildMultiplierProposal, buildRiseFallProposal, buildDigitProposal, touchContract } from './contracts.js';
 import { pendingHit, pendingSpec, validatePendingOrder } from './pendingOrders.js';
 import { onTick } from './ticker.js';
 import { CURRENCY, DEFAULT_STAKE } from './format.js';
@@ -101,7 +102,9 @@ export class Terminal {
 
   _subscribeMarkets() {
     if (!this.client) return;
-    const all = [this.selectedSymbol, ...SYMBOLS.map(s => s.sym).filter(sym => sym !== this.selectedSymbol)];
+    // The desk only charts the twelve digit markets, so only those are
+    // subscribed. Importing 61 markets trips Deriv's ticks_history rate limit.
+    const all = [this.selectedSymbol, ...DIGIT_MARKETS.filter(sym => sym !== this.selectedSymbol)];
     const pending = all.filter(sym => !this._subscribed.has(sym));
     if (!pending.length) return;
     pending.forEach(sym => this._subscribed.add(sym));
@@ -129,8 +132,8 @@ export class Terminal {
   restoreDesk() {
     const saved = readDesk();
     if (!saved) return false;
-    if (saved.symbol && SYMBOLS.some(s => s.sym === saved.symbol)) this.selectedSymbol = saved.symbol;
-    else this._saveDesk();
+    if (saved.symbol && DIGIT_MARKETS.includes(saved.symbol)) this.selectedSymbol = saved.symbol;
+    else { this.selectedSymbol = 'R_75'; this._saveDesk(); }
     if (saved.timeframe) { this.selectedTf = saved.timeframe; this.store.setTimeframe(saved.timeframe); }
     this.emit('state', this.snapshot());
     return true;
@@ -257,6 +260,54 @@ export class Terminal {
       duration: raw.duration, unit: raw.duration_unit, stake: raw.amount,
     };
     this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}${raw.duration_unit} @ ${raw.barrier}`, 't');
+    this.activeContracts.set('sending', { time: Date.now() });
+    this._sendProposal(raw);
+    return true;
+  }
+
+  // ── manual Rise / Fall and Over / Under ─────────────────────────────────
+  // Both settle on a tick duration, so there is no barrier (digits carry a
+  // threshold digit) and no expiry clock.
+  placeRiseFall({ side, stake, ticks }) {
+    if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
+    if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
+      this.toast('A proposal is already in flight — wait a moment', 'w');
+      return false;
+    }
+    const amount = Number(stake);
+    if (!Number.isFinite(amount) || amount <= 0) { this.log('[TRADE] Invalid stake', 'e'); return false; }
+    const sym = this.selectedSymbol;
+    const raw = buildRiseFallProposal({ side, stake: amount, ticks, symbol: sym, currency: this.accountCurrency() });
+    this.lastOrder = {
+      kind: 'risefall', contract: raw.contract_type, side, symbol: sym,
+      stake: raw.amount, ticks: raw.duration,
+    };
+    this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}t`, 't');
+    this.activeContracts.set('sending', { time: Date.now() });
+    this._sendProposal(raw);
+    return true;
+  }
+
+  placeDigit({ side, digit, stake, ticks }) {
+    if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
+    if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
+      this.toast('A proposal is already in flight — wait a moment', 'w');
+      return false;
+    }
+    const amount = Number(stake);
+    if (!Number.isFinite(amount) || amount <= 0) { this.log('[TRADE] Invalid stake', 'e'); return false; }
+    let raw;
+    try {
+      raw = buildDigitProposal({ side, digit, stake: amount, ticks, symbol: this.selectedSymbol, currency: this.accountCurrency() });
+    } catch (e) {
+      this.log(`[TRADE] ${e.message}`, 'e');
+      return false;
+    }
+    this.lastOrder = {
+      kind: 'digit', contract: raw.contract_type, side, digit: +raw.barrier, symbol: this.selectedSymbol,
+      stake: raw.amount, ticks: raw.duration,
+    };
+    this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${this.selectedSymbol} ${raw.duration}t barrier ${raw.barrier}`, 't');
     this.activeContracts.set('sending', { time: Date.now() });
     this._sendProposal(raw);
     return true;
@@ -450,6 +501,8 @@ export class Terminal {
       stake: b.buy_price,
       payout: b.payout ?? null,
       barrier: o.barrier ?? null,
+      digit: o.digit ?? null,
+      ticks: o.ticks ?? null,
       duration: o.duration, unit: o.unit,
       multiplier: o.multiplier ?? null,
       profit: 0,

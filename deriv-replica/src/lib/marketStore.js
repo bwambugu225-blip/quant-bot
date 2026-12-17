@@ -51,7 +51,10 @@ const MAX_TICKS = 12000;
 // ticks' calculated volume — it varies with how much the tape moved, which is
 // exactly the difference between a busy and a quiet bar that a tick count alone
 // cannot express.
-export const TICK_BAR_SIZES = [10, 25, 50, 100, 200];
+export const TICK_BAR_SIZES = [10, 15, 25, 50, 100, 200];
+
+// The desk's chart is 15-tick bars. Export the id so the UI and the store agree.
+export const DESK_TICK_SIZE = 15;
 
 export function bucketTicksByCount(times, prices, size, sym) {
   const n = Math.min(times.length, prices.length);
