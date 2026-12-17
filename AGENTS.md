@@ -188,7 +188,12 @@ CI (`.github/workflows/ci.yml`) runs `npm test --workspace=deriv-replica` and
 `vercel.json` runs `scripts/build-site.sh`, which installs at the workspace root
 with `npm ci --include=dev` (Vercel may export `NODE_ENV=production`, which would
 otherwise skip Vite), builds `deriv-replica` and assembles `public_out/` with the build at the root and
-`callback.html` alongside it. Only `master` produces a Production deployment;
+`callback.html` alongside it.
+The HTML carries a dark boot shell and an inline error handler, and `main.jsx` wraps
+the app in an error boundary, so a failed bundle or render shows a reload panel
+instead of a white page. `vercel.json` uses a CSP `frame-ancestors` allow-list
+rather than `X-Frame-Options: DENY`, so the desk can be embedded in the workspace
+preview. Only `master` produces a Production deployment;
 branches get Previews. `node_modules/`, `dist/` and `public_out/` are ignored.
 Node is pinned in `.nvmrc` and `deriv-replica/package.json` (`engines.node`);
 do not remove those pins.

@@ -15,9 +15,15 @@ function useSize(ref) {
   React.useEffect(() => {
     if (!ref.current) return undefined;
     const el = ref.current;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth || 900, h: el.clientHeight || 460 }));
+    const measure = () => setSize({ w: el.clientWidth || 900, h: el.clientHeight || 460 });
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setSize({ w: el.clientWidth || 900, h: el.clientHeight || 460 });
+    measure();
     return () => ro.disconnect();
   }, [ref]);
   return size;
