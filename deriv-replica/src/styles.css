@@ -1011,3 +1011,4 @@ input, select { font-family: inherit; font-variant-numeric: tabular-nums; }
   box-shadow: 0 0 18px rgba(255, 77, 125, .2);
 }
 .auto__note { margin: -2px 0 0; font-size: 8px; line-height: 1.4; color: var(--mute); }
+.desk__fixed { color: var(--over); font-size: 9px; letter-spacing: .12em; }

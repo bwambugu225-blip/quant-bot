@@ -24,6 +24,11 @@ function pulse(overrides = {}) {
     bias: 'bullish',
     confidence: 78,
     grade: 'A',
+    components: [
+      { key: 'trend', label: 'TREND', value: 0.6 },
+      { key: 'momentum', label: 'MOMENTUM', value: 0.4 },
+      { key: 'structure', label: 'STRUCTURE', value: 0.5 },
+    ],
     regime: 'normal',
     setup: { state: 'confirmed', quality: 74, bias: 'bullish' },
     riseFall: { ok: true, side: 'rise', confidence: 80, reason: 'Rise aligns.' },
@@ -36,9 +41,9 @@ function pulse(overrides = {}) {
       win: 0.61,
       recentWin: 0.66,
       base: 0.5,
-      z: 2.1,
+      z: 2.8,
       reason: 'Digit edge.',
-      best: { side: 'over', digit: 4, label: 'OVER 4', win: 0.61, base: 0.5, z: 2.1 },
+      best: { side: 'over', digit: 4, label: 'OVER 4', win: 0.61, base: 0.5, z: 2.8 },
     },
     touch: {
       ok: true, side: 'touch', direction: 'below', pct: 0.35, confidence: 74,
@@ -78,10 +83,10 @@ test('autopilot defaults are safe: disarmed on load, demo-sized', () => {
 
 test('real mode tightens the risk budget', () => {
   const cfg = effectiveConfig({ ...AUTOPILOT_DEFAULTS, enabled: true }, 'real');
-  assert.equal(cfg.maxStake, 1);
-  assert.equal(cfg.maxTrades, 8);
+  assert.equal(cfg.maxStake, 0.5);
+  assert.equal(cfg.maxTrades, 6);
   assert.equal(cfg.maxConsecutiveLosses, 2);
-  assert.equal(cfg.minConfidence, 72);
+  assert.equal(cfg.minConfidence, 82);
   assert.equal(cfg.enabled, true);
 });
 
@@ -108,9 +113,12 @@ test('every family produces a candidate with a positive estimated payout', () =>
   }
   const digit = rows.find(r => r.family === 'digits');
   assert.equal(digit.key, 'digits:over:4');
+  assert.equal(digit.ticks, 1);
   assert.ok(digit.prob > 0.5);
   const touch = rows.find(r => r.family === 'touch');
   assert.ok(touch.barrier < 1000);
+  const rf = rows.find(r => r.family === 'risefall');
+  assert.equal(rf.strategy, 'A+ TREND CONTINUATION');
 });
 
 test('the gate refuses when off, logged out, real-unconfirmed, or at the trade cap', () => {
@@ -234,6 +242,7 @@ test('the controller scans, places a digit order and learns from the settlement'
   engine._scan(NOW);
   assert.equal(client.proposals().length, 1);
   assert.equal(client.lastProposal().contract_type, 'DIGITOVER');
+  assert.equal(client.lastProposal().duration, 1);
   assert.equal(terminal.lastOrder.source, 'autopilot');
   assert.equal(terminal.lastOrder.strategyKey, 'digits:over:4');
   assert.equal(terminal.positions.length, 1);
@@ -311,4 +320,27 @@ test('changing account class or ending the session disarms the controller', () =
   engine.setAccount('demo', 'USD', 100, false);
   assert.equal(engine.config.enabled, false);
   assert.match(engine.snapshot().status.reason, /Session ended/);
+});
+
+
+test('the A+ filter refuses B-grade, armed and weak-skew setups', () => {
+  const weak = pulse({
+    grade: 'B',
+    confidence: 66,
+    components: [
+      { key: 'trend', label: 'TREND', value: 0.2 },
+      { key: 'momentum', label: 'MOMENTUM', value: 0.1 },
+      { key: 'structure', label: 'STRUCTURE', value: 0.1 },
+    ],
+    setup: { state: 'armed', quality: 45, bias: 'bullish' },
+    riseFall: { ok: true, side: 'rise', confidence: 68, reason: 'Weak.' },
+    digit: {
+      ok: true, best: { side: 'over', digit: 4, label: 'OVER 4', win: 0.54, base: 0.5, z: 1.4 },
+      candidates: [{ side: 'over', digit: 4, label: 'OVER 4', win: 0.54, base: 0.5, z: 1.4 }],
+      stats: null, recentWin: 0.54, confidence: 60,
+    },
+    touch: { ok: true, side: 'touch', direction: 'below', pct: 0.35, confidence: 66, expiry: { duration: 5, unit: 'm' } },
+  });
+  const rows = candidatesForMarket({ symbol: 'R_75', price: 1000, pip: 4, pulse: weak, now: NOW, learning: learning() });
+  assert.equal(rows.length, 0);
 });

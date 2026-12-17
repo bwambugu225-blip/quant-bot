@@ -18,34 +18,34 @@ const STORAGE_KEY = 'synth_autopilot_v1';
 export const AUTOPILOT_DEFAULTS = Object.freeze({
   enabled: false,
   realArmed: false,
-  minConfidence: 64,
-  minEdge: 0.02,
+  minConfidence: 72,
+  minEdge: 0.04,
   baseStake: 0.35,
-  maxStake: 2,
+  maxStake: 1,
   maxOpen: 1,
-  maxTrades: 20,
-  cooldownSec: 20,
-  maxConsecutiveLosses: 3,
-  maxSessionLoss: 10,
-  maxDailyLoss: 20,
+  maxTrades: 12,
+  cooldownSec: 45,
+  maxConsecutiveLosses: 2,
+  maxSessionLoss: 6,
+  maxDailyLoss: 12,
   takeProfit: 0,
-  scanMs: 5000,
+  scanMs: 6000,
   ticks: 5,
   touchDuration: 2,
   families: ['risefall', 'digits', 'touch'],
   real: Object.freeze({
-    minConfidence: 72,
-    minEdge: 0.04,
+    minConfidence: 82,
+    minEdge: 0.08,
     baseStake: 0.35,
-    maxStake: 1,
+    maxStake: 0.5,
     maxOpen: 1,
-    maxTrades: 8,
-    cooldownSec: 45,
+    maxTrades: 6,
+    cooldownSec: 90,
     maxConsecutiveLosses: 2,
-    maxSessionLoss: 5,
-    maxDailyLoss: 10,
+    maxSessionLoss: 3,
+    maxDailyLoss: 6,
     takeProfit: 0,
-    scanMs: 6000,
+    scanMs: 10000,
     ticks: 5,
     touchDuration: 2,
   }),
@@ -250,23 +250,34 @@ function decorateCandidate(candidate, learning, now) {
 export function candidatesForMarket({ symbol, price, pip = 2, pulse, now = Date.now(), learning = defaultLearning(now) } = {}) {
   if (!symbol || !isNum(price) || !pulse?.ok) return [];
   const out = [];
-  if (pulse.riseFall?.ok && pulse.bias !== 'neutral' && pulse.setup?.state !== 'late') {
+  const component = key => pulse.components?.find(c => c.key === key)?.value || 0;
+  const gradeOK = pulse.grade === 'A+' || pulse.grade === 'A';
+  const confirmed = pulse.setup?.state === 'confirmed';
+  const quality = pulse.setup?.quality || 0;
+  if (pulse.riseFall?.ok && pulse.bias !== 'neutral' && gradeOK && confirmed) {
     const side = pulse.riseFall.side;
-    out.push({
-      family: 'risefall',
-      key: `risefall:${side}`,
-      symbol,
-      label: side === 'rise' ? 'RISE' : 'FALL',
-      side,
-      ticks: 5,
-      prob: clamp((pulse.riseFall.confidence || 0) / 100, 0, 1),
-      confidence: pulse.riseFall.confidence || 0,
-      payout: EST_PAYOUT.risefall,
-      setupState: pulse.setup?.state || 'wait',
-      regime: pulse.regime || 'normal',
-      reason: pulse.riseFall.reason,
-      price,
-    });
+    const dir = side === 'rise' ? 1 : -1;
+    const trend = component('trend') * dir;
+    const momentum = component('momentum') * dir;
+    const confluence = pulse.riseFall.confidence || 0;
+    if (trend > 0.2 && momentum > 0.1 && confluence >= 78) {
+      out.push({
+        family: 'risefall',
+        key: `risefall:${side}`,
+        symbol,
+        label: side === 'rise' ? 'RISE' : 'FALL',
+        side,
+        strategy: 'A+ TREND CONTINUATION',
+        ticks: 5,
+        prob: clamp(confluence / 100, 0, 1),
+        confidence: confluence,
+        payout: EST_PAYOUT.risefall,
+        setupState: pulse.setup?.state || 'wait',
+        regime: pulse.regime || 'normal',
+        reason: pulse.riseFall.reason,
+        price,
+      });
+    }
   }
 
   const digit = pulse.digit;
@@ -282,9 +293,9 @@ export function candidatesForMarket({ symbol, price, pip = 2, pulse, now = Date.
     const recent = recentDigits
       ? recentDigits.filter(d => (b.side === 'under' ? d < b.digit : d > b.digit)).length / recentDigits.length
       : (b.side === digit?.best?.side && b.digit === digit?.best?.digit && isNum(digit?.recentWin) ? digit.recentWin : b.win);
-    const confirmed = recent > b.base;
+    const recentConfirmed = recent > b.base;
     const confidence = Math.round(clamp(50 + b.z * 12 + (b.win - b.base) * 110 + (recent - b.base) * 90, 0, 100));
-    if (!(b.z >= 1.2) || !(b.win > b.base) || !confirmed) continue;
+    if (!(b.z >= 2.5) || !(b.win >= b.base + 0.08) || !recentConfirmed || confidence < 78) continue;
     out.push({
       family: 'digits',
       key: `digits:${b.side}:${b.digit}`,
@@ -292,7 +303,8 @@ export function candidatesForMarket({ symbol, price, pip = 2, pulse, now = Date.
       label: b.label,
       side: b.side,
       digit: b.digit,
-      ticks: 5,
+      strategy: 'A+ DIGIT SKEW',
+      ticks: 1,
       prob: clamp(b.win * 0.6 + recent * 0.4, 0, 1),
       confidence,
       payout: EST_PAYOUT[`digits:${b.side}:${b.digit}`] || 1.5,
@@ -307,11 +319,15 @@ export function candidatesForMarket({ symbol, price, pip = 2, pulse, now = Date.
     });
   }
 
-  if (pulse.touch?.ok) {
+  if (pulse.touch?.ok && gradeOK) {
     const t = pulse.touch;
     const direction = t.direction === 'above' ? 'above' : 'below';
+    const touchPlan = t.side === 'touch'
+      ? confirmed && quality >= 60 && pulse.regime === 'normal' && t.confidence >= 74 && pulse.confidence >= 78
+      : (pulse.regime === 'compression' || pulse.setup?.state === 'late')
+        && t.confidence >= 74 && pulse.confidence >= 78 && t.pct >= 0.75;
     const barrier = barrierFromPercent(price, direction, t.pct, barrierDecimals(symbol));
-    if (isNum(barrier)) {
+    if (touchPlan && isNum(barrier)) {
       out.push({
         family: 'touch',
         key: `touch:${t.side}:${direction}`,
@@ -319,6 +335,7 @@ export function candidatesForMarket({ symbol, price, pip = 2, pulse, now = Date.
         label: `${t.side === 'touch' ? 'TOUCH' : 'NO TOUCH'} ${direction.toUpperCase()}`,
         side: t.side,
         direction,
+        strategy: t.side === 'touch' ? 'A+ STRUCTURE TOUCH' : 'A+ RANGE NO-TOUCH',
         barrier,
         pct: t.pct,
         duration: t.expiry?.duration || 2,
@@ -417,7 +434,7 @@ export function autopilotDecision({
   return {
     ok: true,
     state: 'trade',
-    reason: `${best.label} ${best.symbol} · ${(best.prob * 100).toFixed(1)}% hit · EV ${(best.ev * 100).toFixed(0)}% · score ${best.score.toFixed(1)}`,
+    reason: `${best.strategy || 'A+ SETUP'} · ${best.label} ${best.symbol} · ${(best.prob * 100).toFixed(1)}% hit · EV ${(best.ev * 100).toFixed(0)}% · score ${best.score.toFixed(1)}`,
     candidate: best,
     stake: +stake.toFixed(2),
     stakeUsd: +usdStake.toFixed(2),
@@ -646,7 +663,7 @@ export class Autopilot {
     this.learning.session.halted = false;
     this._status = {
       state: 'armed',
-      reason: `Scanning ${DIGIT_MARKETS.length} digit markets${this._accountType === 'real' ? ' · REAL' : ' · demo'}.`,
+      reason: `Scanning ${DIGIT_MARKETS.length} markets for A+ setups${this._accountType === 'real' ? ' · REAL' : ' · demo'}.`,
     };
     this._lastScan = 0;
     this.save();
@@ -799,7 +816,7 @@ export class Autopilot {
       if (c.family === 'risefall') {
         placed = this.terminal.placeRiseFall({ side: c.side, ticks: c.ticks || this.config.ticks, ...common });
       } else if (c.family === 'digits') {
-        placed = this.terminal.placeDigit({ side: c.side, digit: c.digit, ticks: c.ticks || this.config.ticks, ...common });
+        placed = this.terminal.placeDigit({ side: c.side, digit: c.digit, ...common });
       } else if (c.family === 'touch') {
         placed = this.terminal.placeTouch({
           side: c.side, barrier: c.barrier, duration: c.duration || this.config.touchDuration,

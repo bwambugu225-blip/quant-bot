@@ -19,10 +19,11 @@ test('Over/Under builds the threshold digit as the barrier', () => {
   assert.equal(over.contract_type, 'DIGITOVER');
   assert.equal(over.barrier, '2');
   assert.equal(over.duration_unit, 't');
-  const under = buildDigitProposal({ side: 'under', digit: 7, stake: 0.5, ticks: 5, symbol: 'R_100', currency: 'USD' });
+  assert.equal(over.duration, 1, 'Over/Under is always one tick');
+  const under = buildDigitProposal({ side: 'under', digit: 7, stake: 0.5, ticks: 10, symbol: 'R_100', currency: 'USD' });
   assert.equal(under.contract_type, 'DIGITUNDER');
   assert.equal(under.barrier, '7');
-  assert.equal(under.duration, 5);
+  assert.equal(under.duration, 1, 'a requested longer duration is ignored');
   assert.throws(() => buildDigitProposal({ side: 'over', digit: 12, stake: 1, symbol: 'R_100' }), RangeError);
 });
 
@@ -48,6 +49,7 @@ test('terminal places an Over/Under proposal and settles the contract', () => {
   const p = client.lastProposal();
   assert.equal(p.contract_type, 'DIGITOVER');
   assert.equal(p.barrier, '3');
+  assert.equal(p.duration, 1);
   assert.equal(p.duration_unit, 't');
   assert.equal(terminal.positions.length, 1);
   assert.equal(terminal.positions[0].kind, 'digit');

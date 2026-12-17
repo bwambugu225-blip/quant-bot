@@ -297,7 +297,7 @@ export class Terminal {
     return true;
   }
 
-  placeDigit({ side, digit, stake, ticks, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null }) {
+  placeDigit({ side, digit, stake, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -308,7 +308,7 @@ export class Terminal {
     const sym = symbol || this.selectedSymbol;
     let raw;
     try {
-      raw = buildDigitProposal({ side, digit, stake: amount, ticks, symbol: sym, currency: this.accountCurrency() });
+      raw = buildDigitProposal({ side, digit, stake: amount, symbol: sym, currency: this.accountCurrency() });
     } catch (e) {
       this.log(`[TRADE] ${e.message}`, 'e');
       return false;

@@ -7,7 +7,8 @@ terminal for Deriv synthetic digit markets. It does three things:
 
 - **Rise / Fall** (`CALL` / `PUT`) on a tick duration.
 - **Over / Under** (`DIGITOVER` / `DIGITUNDER`) on the last digit, offered only
-  on **over 2/3/4** and **under 6/7/8**.
+  on **over 2/3/4** and **under 6/7/8**, and **always settled on exactly one
+  tick**. There is no digit tick selector.
 - **Touch / No Touch** (`ONETOUCH` / `NOTOUCH`) with a percentage barrier and a
   minute expiry.
 
@@ -156,7 +157,8 @@ accountCurrency)` before sending.
 `App.jsx` is the shell: brand, market select, live quote, feed state, account;
 the 15-tick chart; and the trade desk. `TradeDesk.jsx` shows PULSE detail, a
 stake field, the three family tabs, quote buttons (one-click execution), the
-Touch barrier controls, and the open/settled book. The digit rail under the
+Touch barrier controls, and the open/settled book. The Over/Under tab shows a
+fixed `1 TICK` badge instead of a tick selector. The digit rail under the
 chart shows the last 42 digits, the current digit and a 10-bin histogram; chips
 turn green/red against the active digit contract.
 
@@ -179,7 +181,7 @@ Neon is reserved for live state.
 - `signalEngine.test.mjs` — warming-up guard, uptrend/downtrend/flat bias,
   Rise/Fall routing, Touch direction, digit integration.
 - `digitTrades.test.mjs` — proposal builders and terminal execution/settlement
-  for Rise/Fall and Over/Under.
+  for Rise/Fall and Over/Under, including the fixed one-tick digit duration.
 
 Existing suites remain green: `symbols`, `marketStore`, `indicators`, `quant`,
 `volume`, `studies`, `priceAction`, `chartView`, `contracts`, `pendingOrders`,
@@ -205,14 +207,26 @@ in-app confirmation modal; switching accounts disarms the autopilot.
 split into a pure decision/learning half and a controller:
 
 - `candidatesForMarket()` builds Rise/Fall, Over/Under (only over 2/3/4 and
-  under 6/7/8) and Touch/No Touch candidates from PULSE and the digit stats.
+  under 6/7/8, always one tick) and Touch/No Touch candidates from PULSE and
+  the digit stats.
   Each candidate carries probability, conservative payout estimate, EV, weight
   and score.
+- The autopilot is **A+ only**, not a trade-everything scanner:
+  Rise/Fall needs a confirmed structure, an A/A+ PULSE grade, aligned trend and
+  momentum, and at least 78% Rise/Fall confluence. Touch needs confirmed
+  structure, quality >= 60, normal volatility and high PULSE confidence; No
+  Touch needs compression or a late structure with a barrier of at least 0.75%.
+  Digits need z >= 2.5, at least an 8-point win-rate edge over base, recent
+  confirmation and a 78+ confidence read. The Over/Under duration is always one
+  tick.
 - `autopilotDecision()` is the risk gate: armed, logged in, live socket and
   feed, one open contract, no in-flight proposal, session/daily loss caps,
   consecutive-loss halt, profit target, cooldown, confidence threshold and
-  positive EV. Real mode tightens the budget (`maxStake` 1 USD, 8 trades,
-  2-loss halt, 5 USD session loss).
+  positive EV. Defaults are deliberately conservative: 72% confidence, 4%
+  minimum edge, 12 trades, 2-loss halt, 6 USD session loss, 12 USD daily loss,
+  45s cooldown and a 1 USD stake ceiling. Real mode tightens to 82%, 8% edge,
+  6 trades, 0.5 USD stake, 3 USD session loss, 6 USD daily loss and a 90s
+  cooldown.
 - `applyTradeResult()` learns from each settlement. It updates per-family,
   per-strategy and per-market weights, raises the confidence gate after a loss
   and lowers it after a win, halves the stake factor after losses, puts a losing

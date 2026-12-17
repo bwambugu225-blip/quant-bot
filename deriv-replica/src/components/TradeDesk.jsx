@@ -3,7 +3,7 @@ import AutopilotPanel from './AutopilotPanel.jsx';
 import { usePayout } from '../lib/usePayout.js';
 import { buildDigitProposal, buildRiseFallProposal, buildTouchProposal } from '../lib/contracts.js';
 import { fmtCurrency, convert } from '../lib/format.js';
-import { OVER_DIGITS, UNDER_DIGITS, DIGIT_TICKS } from '../lib/digits.js';
+import { OVER_DIGITS, UNDER_DIGITS } from '../lib/digits.js';
 
 const RISE_TICKS = [1, 2, 3, 5, 10];
 const TOUCH_PCTS = [0.1, 0.25, 0.5, 1];
@@ -76,7 +76,6 @@ export default function TradeDesk({
   const loggedIn = !!state?.loggedIn;
   const orderStake = convert(stake, 'USD', state?.currency || 'USD');
   const best = pulse?.digit?.ok ? pulse.digit : null;
-  const digitTicks = Math.max(5, ticks);
 
   return (
     <aside className="desk">
@@ -162,11 +161,7 @@ export default function TradeDesk({
         <section className="desk__panel">
           <div className="desk__row-head">
             <span>TICKS</span>
-            <div className="chip-row">
-              {DIGIT_TICKS.filter(n => n >= 5).map(n => (
-                <button key={n} type="button" className={digitTicks === n ? 'is-active' : ''} onClick={() => onTicks(n)}>{n}t</button>
-              ))}
-            </div>
+            <span className="desk__fixed">1 TICK · FIXED</span>
           </div>
           <div className="digit-picks">
             {OVER_DIGITS.map(d => {
@@ -176,8 +171,8 @@ export default function TradeDesk({
                 <QuoteButton
                   key={`over-${d}`}
                   client={client}
-                  fields={buildDigitProposal({ side: 'over', digit: d, stake, ticks: digitTicks, symbol, currency: 'USD' })}
-                  deps={[client, symbol, 'over', d, digitTicks, stake]}
+                  fields={buildDigitProposal({ side: 'over', digit: d, stake, symbol, currency: 'USD' })}
+                  deps={[client, symbol, 'over', d, stake]}
                   stake={stake}
                   label={`OVER ${d}`}
                   tone="over"
@@ -185,7 +180,7 @@ export default function TradeDesk({
                   best={isBest}
                   onClick={() => {
                     onDigitPick({ side: 'over', digit: d });
-                    onDigit({ side: 'over', digit: d, ticks: digitTicks, stake: orderStake });
+                    onDigit({ side: 'over', digit: d, stake: orderStake });
                   }}
                 />
               );
@@ -197,8 +192,8 @@ export default function TradeDesk({
                 <QuoteButton
                   key={`under-${d}`}
                   client={client}
-                  fields={buildDigitProposal({ side: 'under', digit: d, stake, ticks: digitTicks, symbol, currency: 'USD' })}
-                  deps={[client, symbol, 'under', d, digitTicks, stake]}
+                  fields={buildDigitProposal({ side: 'under', digit: d, stake, symbol, currency: 'USD' })}
+                  deps={[client, symbol, 'under', d, stake]}
                   stake={stake}
                   label={`UNDER ${d}`}
                   tone="under"
@@ -206,7 +201,7 @@ export default function TradeDesk({
                   best={isBest}
                   onClick={() => {
                     onDigitPick({ side: 'under', digit: d });
-                    onDigit({ side: 'under', digit: d, ticks: digitTicks, stake: orderStake });
+                    onDigit({ side: 'under', digit: d, stake: orderStake });
                   }}
                 />
               );

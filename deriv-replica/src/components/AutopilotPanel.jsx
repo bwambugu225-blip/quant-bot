@@ -86,7 +86,7 @@ export default function AutopilotPanel({
     <section className={`auto${enabled ? ' is-armed' : ''}${real ? ' is-real' : ''}`}>
       <div className="auto__eyebrow">
         <span>AUTOPILOT</span>
-        <span className="auto__eyebrow-sub">self-learning · {real ? 'REAL' : 'DEMO'}</span>
+        <span className="auto__eyebrow-sub">A+ only · {real ? 'REAL' : 'DEMO'}</span>
       </div>
 
       <div className="auto__head">
@@ -192,7 +192,7 @@ export default function AutopilotPanel({
           </label>
           <label className="auto__field">
             <span>BASE STAKE · USD <b>{Number(cfg.baseStake).toFixed(2)}</b></span>
-            <input type="range" min="0.35" max={real ? 1 : 5} step="0.05" value={cfg.baseStake} onChange={e => onConfig({ baseStake: +e.target.value })} />
+            <input type="range" min="0.35" max={real ? 0.5 : 5} step="0.05" value={cfg.baseStake} onChange={e => onConfig({ baseStake: +e.target.value })} />
           </label>
           <div className="auto__two">
             <label className="auto__field">
@@ -207,7 +207,7 @@ export default function AutopilotPanel({
           <div className="auto__two">
             <label className="auto__field">
               <span>MAX STAKE · USD</span>
-              <input type="number" min="0.35" max={real ? 5 : 50} step="0.05" value={cfg.maxStake} onChange={e => onConfig({ maxStake: +e.target.value })} />
+              <input type="number" min="0.35" max={real ? 0.5 : 50} step="0.05" value={cfg.maxStake} onChange={e => onConfig({ maxStake: +e.target.value })} />
             </label>
             <label className="auto__field">
               <span>MAX SESSION LOSS · USD</span>

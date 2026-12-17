@@ -16,7 +16,7 @@ export const DIGIT_MARKETS = [
 
 export const OVER_DIGITS = [2, 3, 4];
 export const UNDER_DIGITS = [6, 7, 8];
-export const DIGIT_TICKS = [1, 2, 3, 5, 10];
+export const DIGIT_TICKS = [1];
 export const DIGIT_WINDOW = 300;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));

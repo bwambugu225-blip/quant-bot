@@ -49,8 +49,11 @@ export const DIGIT_SIDES = [
 
 export const RISE_FALL_MIN_TICKS = 1;
 export const RISE_FALL_MAX_TICKS = 10;
-export const DIGIT_MIN_TICKS = 5;
-export const DIGIT_MAX_TICKS = 10;
+// Over/Under is a one-tick contract on this desk. The duration is a policy,
+// not a user choice: every digit proposal settles on the next tick.
+export const DIGIT_DURATION_TICKS = 1;
+export const DIGIT_MIN_TICKS = DIGIT_DURATION_TICKS;
+export const DIGIT_MAX_TICKS = DIGIT_DURATION_TICKS;
 
 export function riseFallContract(side) {
   return (RISE_FALL_SIDES.find(s => s.id === side) || RISE_FALL_SIDES[0]).contract;
@@ -76,7 +79,7 @@ export function buildRiseFallProposal({ side, stake, ticks = 5, symbol, currency
   };
 }
 
-export function buildDigitProposal({ side, digit, stake, ticks = 5, symbol, currency = CURRENCY }) {
+export function buildDigitProposal({ side, digit, stake, symbol, currency = CURRENCY }) {
   const d = Math.round(Number(digit));
   if (!Number.isInteger(d) || d < 0 || d > 9) throw new RangeError('Digit barrier must be 0–9');
   return {
@@ -85,7 +88,7 @@ export function buildDigitProposal({ side, digit, stake, ticks = 5, symbol, curr
     amount: +(+stake).toFixed(2),
     basis: 'stake',
     currency,
-    duration: clampTicks(ticks, DIGIT_MIN_TICKS, DIGIT_MAX_TICKS),
+    duration: DIGIT_DURATION_TICKS,
     duration_unit: 't',
     barrier: String(d),
   };
