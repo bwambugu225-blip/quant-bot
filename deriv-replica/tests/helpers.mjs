@@ -50,6 +50,7 @@ export class FakeClient {
     this.balance = 1000;
     this.currency = 'USD';
     this.autoTrade = false;
+    this.payoutMultiple = 1.95;
     this.ws = null;
   }
 
@@ -59,7 +60,7 @@ export class FakeClient {
   send(obj) {
     this.sent.push(obj);
     if (this.autoTrade && obj.proposal) {
-      this.emit('message', { msg_type: 'proposal', proposal: { id: 'P1', ask_price: obj.amount, payout: obj.amount * 1.95 } });
+      this.emit('message', { msg_type: 'proposal', proposal: { id: 'P1', ask_price: obj.amount, payout: obj.amount * this.payoutMultiple } });
     }
     return true;
   }
@@ -67,7 +68,7 @@ export class FakeClient {
   buy(id, price, limitOrder = null) {
     this.bought.push({ id, price, limitOrder });
     if (this.autoTrade) {
-      this.emit('message', { msg_type: 'buy', buy: { contract_id: 9001, buy_price: price, payout: price * 1.9 } });
+      this.emit('message', { msg_type: 'buy', buy: { contract_id: 9001, buy_price: price, payout: price * this.payoutMultiple } });
     }
     return true;
   }

@@ -9,13 +9,14 @@ terminal for Deriv synthetic digit markets. It does three things:
 - **Over / Under** (`DIGITOVER` / `DIGITUNDER`) on the last digit, offered only
   on **over 2/3/4** and **under 6/7/8**, and **always settled on exactly one
   tick**. There is no digit tick selector.
-- **Touch / No Touch** (`ONETOUCH` / `NOTOUCH`) with a percentage barrier and a
-  minute expiry.
+- **Touch / No Touch** (`ONETOUCH` / `NOTOUCH`) with a percentage barrier and an
+  expiry chosen in **seconds or minutes**.
 
 The chart is always **15-tick bars**. One confluence engine, **PULSE**, scores
 trend, momentum and market structure, reads the digit distribution and proposes
-a plan for each family. An opt-in **adaptive autopilot** can trade those three
-families, size them against a risk budget and learn from settlements. There is
+a plan for each family. An opt-in **adaptive autopilot trades Touch / No Touch
+only**: it sizes each contract against a risk budget, calibrates the barrier
+from volatility and picks a seconds or minutes expiry automatically. There is
 no AI chat, no multipliers, no watchlist, no strategy builder and no backtester
 in the UI.
 
@@ -53,8 +54,9 @@ src/
   lib/
     digits.js           last digit, frequency stats, over/under signal
     signalEngine.js     PULSE confluence engine
-    autopilot.js        adaptive gate, controller, mistake learning
+    autopilot.js        Touch-only gate, controller, mistake learning
     useAutopilot.js     React wiring for the autopilot controller
+    touch.js            touch probability, barrier calibration, auto expiry
     contracts.js        proposal builders for all three families
     terminal.js         market store + trade lifecycle
     derivClient.js      public market socket + authenticated trading socket
@@ -116,7 +118,8 @@ Outputs: `riseFall` (`side`, `ok`, `confidence`), `touch` (`side`, `direction`,
 `pct`, `expiry`, `confidence`) and `digit` (the `digitSignal` result). The engine
 refuses a Rise/Fall direction when the components disagree. Touch requires a
 confirmed or armed structure; otherwise the plan is No Touch. No Touch barriers
-are clamped to at least 0.5% from spot.
+are clamped to at least 0.5% from spot. The autopilot ignores PULSE's suggested
+expiry and re-plans the barrier and duration in `touch.js`.
 
 ## Digits (`digits.js`)
 
@@ -140,7 +143,9 @@ are clamped to at least 0.5% from spot.
 - `buildDigitProposal({ side, digit, stake, ticks, symbol, currency })` →
   `DIGITOVER` / `DIGITUNDER`, `barrier` is the threshold digit, 5–10 ticks.
 - `buildTouchProposal({ side, barrier, stake, duration, unit, symbol, currency })`
-  → `ONETOUCH` / `NOTOUCH`, percentage-derived barrier, minute expiry.
+  → `ONETOUCH` / `NOTOUCH`, percentage-derived barrier, `duration_unit` in
+  `s` / `m` / `h` / `d`. The autopilot normally passes a seconds or minutes
+  expiry from `touch.js`.
 
 `terminal.placeRiseFall`, `terminal.placeDigit` and `terminal.placeTouch` guard
 authentication and in-flight proposals, set `lastOrder`, and send the proposal.
@@ -158,9 +163,10 @@ accountCurrency)` before sending.
 the 15-tick chart; and the trade desk. `TradeDesk.jsx` shows PULSE detail, a
 stake field, the three family tabs, quote buttons (one-click execution), the
 Touch barrier controls, and the open/settled book. The Over/Under tab shows a
-fixed `1 TICK` badge instead of a tick selector. `AutopilotPanel.jsx` also
-shows the three independent contract lanes with their own trade counts, W/L,
-P&L and state (`READY` / `LEARNING` / `OPEN` / `HALTED`). The digit rail under the
+fixed `1 TICK` badge instead of a tick selector. `AutopilotPanel.jsx` shows a
+single Touch lane with its trade count, W/L, P&L and state (`READY` /
+`LEARNING` / `OPEN` / `HALTED`), plus the auto expiry and seconds-vs-minutes
+results. The digit rail under the
 chart shows the last 42 digits, the current digit and a 10-bin histogram; chips
 turn green/red against the active digit contract.
 
@@ -184,6 +190,12 @@ Neon is reserved for live state.
   Rise/Fall routing, Touch direction, digit integration.
 - `digitTrades.test.mjs` — proposal builders and terminal execution/settlement
   for Rise/Fall and Over/Under, including the fixed one-tick digit duration.
+- `touch.test.mjs` — normal helpers, expiry conversion, `contracts_for` parsing,
+  the volatility model, the reflection probability and the barrier/expiry
+  planner.
+- `autopilot.test.mjs` — Touch-only candidates, automatic seconds/minutes
+  expiry, venue bounds, every risk gate, win/loss learning, the duration floor,
+  cooldown/halt behaviour and controller round-trips.
 
 Existing suites remain green: `symbols`, `marketStore`, `indicators`, `quant`,
 `volume`, `studies`, `priceAction`, `chartView`, `contracts`, `pendingOrders`,
@@ -206,55 +218,69 @@ in-app confirmation modal; switching accounts disarms the autopilot.
 ## Adaptive autopilot
 
 `autopilot.js` is the autonomous layer. It is deliberately deterministic and
-split into a pure decision/learning half and a controller:
+split into a pure decision/learning half and a controller. It trades **Touch /
+No Touch only**; Rise/Fall and Over/Under remain manual tabs.
 
-- `candidatesForMarket()` builds Rise/Fall, Over/Under (only over 2/3/4 and
-  under 6/7/8, always one tick) and Touch/No Touch candidates from PULSE and
-  the digit stats.
-  Each candidate carries probability, conservative payout estimate, EV, weight
-  and score.
-- The autopilot runs **three independent contract lanes**: Rise/Fall, Over/Under
-  and Touch/No Touch. Each lane has its own pending order, open-contract check,
-  per-lane trade cap, cooldown and consecutive-loss halt, so a bad Over/Under
-  run does not stop Rise/Fall. Account-level session and daily loss caps still
-  stop every lane. The trading socket serializes proposals, so one lane fills
-  per scan and the other lanes fill on later scans.
-- The autopilot is **A+ only**, not a trade-everything scanner:
-  Rise/Fall needs a confirmed structure, an A/A+ PULSE grade, aligned trend and
-  momentum, and at least 78% Rise/Fall confluence. Touch needs confirmed
-  structure, quality >= 60, normal volatility and high PULSE confidence; No
-  Touch needs compression or a late structure with a barrier of at least 0.75%.
-  Digits need z >= 2.5, at least an 8-point win-rate edge over base, recent
-  confirmation and a 78+ confidence read. The Over/Under duration is always one
-  tick.
+- `touch.js` turns the PULSE ATR into a per-second volatility and models the
+  probability of reaching the barrier before expiry with the reflection
+  principle, `P(touch) = 2·(1 − Φ(d / (σ√T)))`. A Touch contract only needs a
+  touch, so the running maximum is the right statistic.
+- `candidatesForMarket()` builds one Touch or No Touch candidate per market.
+  The barrier is calibrated at the regime's horizon (expansion 45s, normal 4m,
+  compression 15m) to a target win probability (65% Touch, 80% No Touch). The
+  expiry scan then takes the shortest rung of the seconds/minutes ladder that
+  keeps the modelled probability in the 55–85% band and the EV above the gate.
+  The ladder is `15s, 30s, 45s, 1m, 2m, 3m, 5m, 10m, 15m, 30m, 1h`, narrowed by
+  the venue's `contracts_for` duration range and by any learned floor.
+- The autopilot is **A+ only**: an A/A+ PULSE grade, 74%+ Touch confidence and
+  78%+ PULSE confidence. Touch also needs a confirmed structure with quality
+  ≥ 60 (≥ 70 in expansion) and normal or expanding volatility; No Touch needs
+  compression or a late structure. The duration is always chosen automatically.
 - `autopilotDecision()` is the risk gate: armed, logged in, live socket and
   feed, one open contract, no in-flight proposal, session/daily loss caps,
   consecutive-loss halt, profit target, cooldown, confidence threshold and
   positive EV. Defaults are deliberately conservative: 72% confidence, 4%
   minimum edge, 12 trades, 2-loss halt, 6 USD session loss, 12 USD daily loss,
-  45s cooldown and a 1 USD stake ceiling. Real mode tightens to 82%, 8% edge,
-  6 trades, 0.5 USD stake, 3 USD session loss, 6 USD daily loss and a 90s
-  cooldown.
-- `applyTradeResult()` learns from each settlement. It updates per-family,
+  45s cooldown, 1 USD stake ceiling and a 15s–30m expiry window. Real mode
+  tightens to 82%, 8% edge, 6 trades, 0.5 USD stake, 3 USD session loss, 6 USD
+  daily loss, 90s cooldown and a 15s–15m expiry window.
+- `applyTradeResult()` learns from each settlement. It updates the Touch weight,
   per-strategy and per-market weights, raises the confidence gate after a loss
   and lowers it after a win, halves the stake factor after losses, puts a losing
-  strategy/market on cooldown after two losses, records a plain-language
-  mistake (`late entry`, `digit noise`, `expansion whipsaw`, `thin touch edge`,
-  `thin confidence`, `thin EV`) and halts on the configured loss/streak limits.
+  strategy/market on cooldown after two losses, tracks seconds-vs-minutes
+  results, records a plain-language mistake (`late entry`, `short expiry`,
+  `expansion whipsaw`, `thin touch edge`, `thin confidence`, `thin EV`) and
+  halts on the configured loss/streak limits. Two losses on the seconds rungs
+  move that symbol to the minute rungs.
+- A venue rejection is not a loss. `terminal` emits `proposal-error`; the
+  controller rolls back the trade counters and, when the message mentions
+  duration/expiry, raises that symbol's expiry floor to the next ladder rung.
+  A barrier rejection widens that symbol's minimum barrier distance instead.
+  Other rejections cool the strategy for two minutes. The next scan then
+  proposes a valid plan.
+  The venue quote is authoritative: `terminal` compares the real payout multiple
+  with the model probability and skips the buy when the quoted EV is below the
+  gate, cooling only that market. The real multiple is stored on the order and
+  fed into learning.
 - `Autopilot` scans all twelve digit markets on each tick batch (default every
-  5s), places at most one contract, tags it `source: 'autopilot'` and learns
-  when the terminal settles it. `useAutopilot` owns one controller; the
-  `AutopilotPanel` renders ARM/DISARM, account class, risk stats, learning
-  weights, mistakes and recent decisions.
+  6s), places at most one Touch contract, tags it `source: 'autopilot'` and
+  learns when the terminal settles it. `useAutopilot` owns one controller; the
+  `AutopilotPanel` renders ARM/DISARM, account class, the Touch lane, the auto
+  expiry, seconds/minutes results, risk stats, learning weights, mistakes and
+  recent decisions.
 - Arming is session-only: `synth_autopilot_v1` persists config and learning but
   always loads `enabled: false`. Real-money arming requires the explicit
   checkbox plus the account switch confirmation. The controller disarms on any
   account change or logout.
 
 `autopilot.test.mjs` covers the safe defaults, real budget, demo-first account
-selection, candidate construction, every risk gate, win/loss learning, cooldown
-and halt behaviour, and a controller round-trip that places a `DIGITOVER` order
-and learns from its settlement.
+selection, Touch-only candidates, the seconds/minutes selection, venue bounds,
+every risk gate, win/loss learning, the duration floor, cooldown and halt
+behaviour, and controller round-trips that place an `ONETOUCH` order, learn from
+its settlement, skip a thin quote and recover from a duration rejection.
+`touch.test.mjs` covers
+the normal helpers, expiry conversion, `contracts_for` parsing, the volatility
+model, the reflection probability and the barrier/expiry planner.
 
 ## Deployment (Vercel)
 

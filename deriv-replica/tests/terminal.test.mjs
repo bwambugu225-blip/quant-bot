@@ -195,3 +195,40 @@ test('pending orders fire on their own symbol even when another market is select
   assert.equal(p.contract_type, 'MULTUP');
   assert.equal(p.underlying_symbol, 'R_100');
 });
+
+test('touchBounds caches the venue duration range from contracts_for', async () => {
+  const { terminal, client } = makeTerminal();
+  client.requestContractsFor = (symbol, cb) => {
+    cb({
+      contracts_for: {
+        available: [
+          { contract_type: 'ONETOUCH', min_contract_duration: '2m', max_contract_duration: '1d' },
+          { contract_type: 'NOTOUCH', min_contract_duration: '2m', max_contract_duration: '12h' },
+        ],
+      },
+    });
+    return 1;
+  };
+  assert.equal(terminal.touchBounds('R_75'), null);
+  await Promise.resolve();
+  assert.deepEqual(terminal.touchBounds('R_75'), { minSeconds: 120, maxSeconds: 43200 });
+  assert.deepEqual(terminal.touchBounds('R_75'), { minSeconds: 120, maxSeconds: 43200 });
+});
+
+test('a rejected proposal emits proposal-error with the order', () => {
+  const { terminal, client } = makeTerminal();
+  const seen = [];
+  terminal.on('proposal-error', payload => seen.push(payload));
+  client.send = obj => {
+    if (obj.proposal) {
+      client.emit('message', { msg_type: 'error', error: { message: 'Duration is invalid' } });
+      return true;
+    }
+    return true;
+  };
+  assert.equal(terminal.placeTouch({ side: 'touch', barrier: 1000, stake: 0.35, duration: 15, unit: 's', source: 'autopilot' }), true);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].order.kind, 'touch');
+  assert.equal(seen[0].order.source, 'autopilot');
+  assert.match(seen[0].error.message, /Duration/);
+});

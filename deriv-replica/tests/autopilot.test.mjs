@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AUTOPILOT_DEFAULTS,
+  Autopilot,
   applyTradeResult,
   autopilotDecision,
   candidatesForMarket,
@@ -12,42 +13,30 @@ import {
   normalizeAutopilot,
   normalizeLearning,
 } from '../src/lib/autopilot.js';
-import { Autopilot } from '../src/lib/autopilot.js';
 import { isDemoAccount, pickAccount, preferredAccountType } from '../src/lib/derivClient.js';
 import { loadTape, makeTerminal, tickTape } from './helpers.mjs';
 
 const NOW = 1_800_000_000_000;
+const CFG = { ...AUTOPILOT_DEFAULTS, enabled: true };
 
 function pulse(overrides = {}) {
   return {
     ok: true,
     bias: 'bullish',
-    confidence: 78,
-    grade: 'A',
+    confidence: 80,
+    grade: 'A+',
     components: [
       { key: 'trend', label: 'TREND', value: 0.6 },
       { key: 'momentum', label: 'MOMENTUM', value: 0.4 },
       { key: 'structure', label: 'STRUCTURE', value: 0.5 },
     ],
+    atr: 2.54,
+    atrPct: 0.253,
     regime: 'normal',
-    setup: { state: 'confirmed', quality: 74, bias: 'bullish' },
-    riseFall: { ok: true, side: 'rise', confidence: 80, reason: 'Rise aligns.' },
-    digit: {
-      ok: true,
-      side: 'over',
-      digit: 4,
-      label: 'OVER 4',
-      confidence: 76,
-      win: 0.61,
-      recentWin: 0.66,
-      base: 0.5,
-      z: 2.8,
-      reason: 'Digit edge.',
-      best: { side: 'over', digit: 4, label: 'OVER 4', win: 0.61, base: 0.5, z: 2.8 },
-    },
+    setup: { state: 'confirmed', quality: 80, bias: 'bullish' },
     touch: {
-      ok: true, side: 'touch', direction: 'below', pct: 0.35, confidence: 74,
-      expiry: { duration: 2, unit: 'm' }, reason: 'Touch below.',
+      ok: true, side: 'touch', direction: 'below', pct: 0.2, confidence: 80,
+      expiry: { duration: 5, unit: 'm' }, reason: 'Touch below.',
     },
     ...overrides,
   };
@@ -57,11 +46,15 @@ function learning(overrides = {}) {
   return normalizeLearning({ ...defaultLearning(NOW), ...overrides }, NOW);
 }
 
+function marketRow(overrides = {}) {
+  return { symbol: 'R_75', price: 1000, pip: 4, pulse: pulse(), tickSeconds: 2, ...overrides };
+}
+
 function decision(overrides = {}) {
   return autopilotDecision({
-    marketData: [{ symbol: 'R_75', price: 1000, pip: 4, pulse: pulse() }],
+    marketData: [marketRow()],
     learning: learning(),
-    config: { ...AUTOPILOT_DEFAULTS, enabled: true },
+    config: CFG,
     accountType: 'demo',
     loggedIn: true,
     auth: true,
@@ -72,21 +65,44 @@ function decision(overrides = {}) {
   });
 }
 
-test('autopilot defaults are safe: disarmed on load, demo-sized', () => {
-  const cfg = normalizeAutopilot({ enabled: true, realArmed: true, minConfidence: 99, baseStake: 999 });
+function touchTrade(overrides = {}) {
+  return {
+    won: false,
+    profit: -0.35,
+    strategyKey: 'touch:touch:below',
+    side: 'touch',
+    symbol: 'R_75',
+    confidence: 80,
+    ev: 0.05,
+    expirySeconds: 180,
+    expiryLabel: '3m',
+    setupState: 'confirmed',
+    regime: 'normal',
+    ...overrides,
+  };
+}
+
+test('autopilot defaults are safe: disarmed on load, touch-only, demo-sized', () => {
+  const cfg = normalizeAutopilot({
+    enabled: true, realArmed: true, minConfidence: 99, baseStake: 999,
+    minExpirySec: 1, maxExpirySec: 999999,
+  });
   assert.equal(cfg.enabled, false);
   assert.equal(cfg.realArmed, false);
   assert.equal(cfg.minConfidence, 95);
   assert.equal(cfg.baseStake, 50);
-  assert.deepEqual(cfg.families, AUTOPILOT_DEFAULTS.families);
+  assert.equal(cfg.minExpirySec, 15);
+  assert.equal(cfg.maxExpirySec, 86400);
+  assert.equal(cfg.families, undefined, 'the autopilot no longer has family toggles');
 });
 
-test('real mode tightens the risk budget', () => {
+test('real mode tightens the risk budget and the expiry ceiling', () => {
   const cfg = effectiveConfig({ ...AUTOPILOT_DEFAULTS, enabled: true }, 'real');
   assert.equal(cfg.maxStake, 0.5);
   assert.equal(cfg.maxTrades, 6);
   assert.equal(cfg.maxConsecutiveLosses, 2);
   assert.equal(cfg.minConfidence, 82);
+  assert.equal(cfg.maxExpirySec, 900);
   assert.equal(cfg.enabled, true);
 });
 
@@ -101,24 +117,64 @@ test('account selection prefers demo unless the trader picked real', () => {
   assert.equal(preferredAccountType(), 'demo');
 });
 
-test('every family produces a candidate with a positive estimated payout', () => {
+test('a normal tape produces one Touch candidate with a minute expiry', () => {
   const rows = candidatesForMarket({
-    symbol: 'R_75', price: 1000, pip: 4, pulse: pulse(), now: NOW, learning: learning(),
+    symbol: 'R_75', price: 1000, pip: 4, pulse: pulse(), tickSeconds: 2, now: NOW,
   });
-  assert.deepEqual(rows.map(r => r.family).sort(), ['digits', 'risefall', 'touch']);
-  for (const row of rows) {
-    assert.ok(row.payout > 1);
-    assert.ok(row.ev > -1);
-    assert.ok(Number.isFinite(row.score));
-  }
-  const digit = rows.find(r => r.family === 'digits');
-  assert.equal(digit.key, 'digits:over:4');
-  assert.equal(digit.ticks, 1);
-  assert.ok(digit.prob > 0.5);
-  const touch = rows.find(r => r.family === 'touch');
-  assert.ok(touch.barrier < 1000);
-  const rf = rows.find(r => r.family === 'risefall');
-  assert.equal(rf.strategy, 'A+ TREND CONTINUATION');
+  assert.equal(rows.length, 1);
+  const c = rows[0];
+  assert.equal(c.family, 'touch');
+  assert.equal(c.key, 'touch:touch:below');
+  assert.equal(c.side, 'touch');
+  assert.equal(c.direction, 'below');
+  assert.ok(c.barrier < 1000);
+  assert.ok(c.expirySeconds >= 60, `expected minutes, got ${c.expiryLabel}`);
+  assert.equal(c.expiryLabel, '3m');
+  assert.ok(c.prob > 0.5 && c.prob < 0.9);
+  assert.ok(c.ev >= AUTOPILOT_DEFAULTS.minEdge);
+  assert.match(c.reason, /TOUCH/);
+});
+
+test('an expanding tape picks a seconds expiry; compression picks No Touch', () => {
+  const fast = candidatesForMarket({
+    symbol: 'R_75', price: 1000, pip: 4, tickSeconds: 2, now: NOW,
+    pulse: pulse({ regime: 'expansion' }),
+  });
+  assert.equal(fast.length, 1);
+  assert.ok(fast[0].expirySeconds < 60, `expected seconds, got ${fast[0].expiryLabel}`);
+  assert.equal(fast[0].unit, 's');
+
+  const quiet = candidatesForMarket({
+    symbol: 'R_75', price: 1000, pip: 4, tickSeconds: 2, now: NOW,
+    pulse: pulse({
+      regime: 'compression',
+      setup: { state: 'late', quality: 80, bias: 'bullish' },
+      touch: { ...pulse().touch, side: 'no_touch', direction: 'above' },
+    }),
+  });
+  assert.equal(quiet.length, 1);
+  assert.equal(quiet[0].side, 'no_touch');
+  assert.ok(quiet[0].barrier > 1000);
+  assert.ok(quiet[0].expirySeconds >= 60);
+});
+
+test('the venue duration range and the learned floor clamp the ladder', () => {
+  const bounded = candidatesForMarket({
+    symbol: 'R_75', price: 1000, pip: 4, tickSeconds: 2, now: NOW,
+    pulse: pulse({ regime: 'expansion' }),
+    bounds: { minSeconds: 120, maxSeconds: 86400 },
+  });
+  assert.equal(bounded.length, 1);
+  assert.equal(bounded[0].expirySeconds, 120);
+  assert.equal(bounded[0].expiryLabel, '2m');
+
+  const floored = candidatesForMarket({
+    symbol: 'R_75', price: 1000, pip: 4, tickSeconds: 2, now: NOW,
+    pulse: pulse({ regime: 'expansion' }),
+    learning: learning({ durationFloors: { R_75: 300 } }),
+  });
+  assert.equal(floored.length, 1);
+  assert.equal(floored[0].expirySeconds, 300);
 });
 
 test('the gate refuses when off, logged out, real-unconfirmed, or at the trade cap', () => {
@@ -129,160 +185,189 @@ test('the gate refuses when off, logged out, real-unconfirmed, or at the trade c
   assert.equal(decision({ openCount: 1 }).state, 'open');
   assert.equal(decision({ inFlight: 1 }).state, 'flight');
   assert.equal(decision({ learning: learning({ session: { trades: 20 } }) }).state, 'limit');
+  assert.equal(decision({
+    learning: learning({ lanes: { touch: { halted: true, haltReason: 'Touch lane stopped.' } } }),
+  }).state, 'lane-halted');
 });
 
 test('the gate refuses stale feeds, low confidence and cooldowns', () => {
   assert.equal(decision({ feedLive: false }).state, 'feed');
-  const low = pulse({ riseFall: { ok: true, side: 'rise', confidence: 55 }, digit: { ok: false }, touch: { ok: false } });
-  assert.equal(decision({ marketData: [{ symbol: 'R_75', price: 1000, pip: 4, pulse: low }] }).state, 'wait');
+  const weak = pulse({
+    grade: 'B',
+    confidence: 60,
+    setup: { state: 'armed', quality: 45, bias: 'bullish' },
+  });
+  assert.equal(decision({ marketData: [marketRow({ pulse: weak })] }).state, 'wait');
   const cooled = learning({ session: { lastTradeAt: NOW - 5000 } });
   assert.equal(decision({ learning: cooled }).state, 'cooldown');
 });
 
-test('a positive edge produces a sized order and a candidate', () => {
+test('a positive edge produces a sized Touch order with an auto expiry', () => {
   const out = decision();
   assert.equal(out.ok, true);
   assert.equal(out.state, 'trade');
-  assert.ok(out.candidate);
+  assert.equal(out.family, 'touch');
+  assert.equal(out.candidate.family, 'touch');
   assert.ok(out.stake >= 0.35);
-  assert.ok(out.candidate.ev >= 0.02);
+  assert.ok(out.candidate.ev >= AUTOPILOT_DEFAULTS.minEdge);
   assert.match(out.reason, /EV/);
+  assert.match(out.reason, /\d+(s|m)/);
 });
 
-test('a win improves the weights and lowers the confidence gate', () => {
+test('a win improves the Touch weight and lowers the confidence gate', () => {
   const start = learning();
-  const { learning: next, mistake } = applyTradeResult(start, {
-    won: true, profit: 0.7, strategyKey: 'digits:over:4', family: 'digits',
-    symbol: 'R_75', confidence: 76, ev: 0.08, z: 2.1, setupState: 'confirmed',
-  }, { ...AUTOPILOT_DEFAULTS, enabled: true }, NOW);
+  const { learning: next, mistake } = applyTradeResult(start, touchTrade({
+    won: true, profit: 0.7, expirySeconds: 180, expiryLabel: '3m',
+  }), CFG, NOW);
   assert.equal(mistake, null);
-  assert.ok(next.weights.digits > start.weights.digits);
-  assert.ok(next.strategies['digits:over:4'].weight > 1);
+  assert.ok(next.weights.touch > start.weights.touch);
+  assert.ok(next.strategies['touch:touch:below'].weight > 1);
   assert.ok(next.markets.R_75.weight > 1);
   assert.ok(next.threshold < start.threshold);
   assert.ok(next.stakeFactor > start.stakeFactor);
   assert.equal(next.totals.wins, 1);
-  assert.equal(next.session.wins, 1);
+  assert.equal(next.durations.minutes.trades, 1);
+  assert.equal(next.durations.minutes.wins, 1);
 });
 
 test('a loss records the mistake and raises the bar', () => {
   const start = learning();
-  const { learning: next, mistake } = applyTradeResult(start, {
-    won: false, profit: -1, strategyKey: 'digits:under:8', family: 'digits',
-    symbol: 'R_75', confidence: 66, ev: 0.03, z: 1.4, setupState: 'armed',
-  }, { ...AUTOPILOT_DEFAULTS, enabled: true }, NOW);
-  assert.equal(mistake.reason, 'digit noise');
-  assert.ok(next.weights.digits < start.weights.digits);
-  assert.ok(next.strategies['digits:under:8'].weight < 1);
+  const { learning: next, mistake } = applyTradeResult(start, touchTrade({
+    expirySeconds: 45, expiryLabel: '45s', confidence: 70, ev: 0.03,
+  }), CFG, NOW);
+  assert.equal(mistake.reason, 'short expiry');
+  assert.equal(mistake.expiry, '45s');
+  assert.ok(next.weights.touch < start.weights.touch);
+  assert.ok(next.strategies['touch:touch:below'].weight < 1);
   assert.ok(next.threshold > start.threshold);
   assert.ok(next.stakeFactor < start.stakeFactor);
   assert.equal(next.session.consecutiveLosses, 1);
-  assert.equal(next.mistakes[0].reason, 'digit noise');
+  assert.equal(next.durations.seconds.losses, 1);
 });
 
-test('two losses halt only that contract lane', () => {
-  const cfg = { ...AUTOPILOT_DEFAULTS, enabled: true, maxConsecutiveLosses: 2 };
+test('two second-expiry losses move that symbol to the minute rungs', () => {
+  const cfg = { ...CFG, maxConsecutiveLosses: 10 };
   let state = learning();
-  const trade = {
-    won: false, profit: -0.35, strategyKey: 'risefall:rise', family: 'risefall',
-    symbol: 'R_50', confidence: 70, ev: 0.04, setupState: 'confirmed', regime: 'expansion',
-  };
-  let result = applyTradeResult(state, trade, cfg, NOW);
-  state = result.learning;
+  const loss = touchTrade({ expirySeconds: 30, expiryLabel: '30s', symbol: 'R_50' });
+  state = applyTradeResult(state, loss, cfg, NOW).learning;
+  assert.equal(state.durationFloors.R_50, undefined);
+  state = applyTradeResult(state, loss, cfg, NOW + 1000).learning;
+  assert.equal(state.durationFloors.R_50, 60);
+});
+
+test('two losses halt the Touch lane without halting the session', () => {
+  const cfg = { ...CFG, maxConsecutiveLosses: 2 };
+  let state = learning();
+  state = applyTradeResult(state, touchTrade({ symbol: 'R_50' }), cfg, NOW).learning;
   assert.equal(state.session.halted, false);
-  result = applyTradeResult(state, trade, cfg, NOW + 1000);
-  state = result.learning;
+  state = applyTradeResult(state, touchTrade({ symbol: 'R_50' }), cfg, NOW + 1000).learning;
   assert.equal(state.session.consecutiveLosses, 2);
   assert.equal(state.session.halted, false);
-  assert.equal(state.lanes.risefall.halted, true);
-  assert.equal(state.lanes.digits.halted, false);
-  assert.equal(state.lanes.touch.halted, false);
-  assert.ok(state.strategies['risefall:rise'].cooldownUntil > NOW);
+  assert.equal(state.lanes.touch.halted, true);
+  assert.ok(state.strategies['touch:touch:below'].cooldownUntil > NOW);
 });
 
 test('the session loss limit halts the bot', () => {
-  const cfg = { ...AUTOPILOT_DEFAULTS, enabled: true, maxConsecutiveLosses: 10, maxSessionLoss: 2 };
+  const cfg = { ...CFG, maxConsecutiveLosses: 10, maxSessionLoss: 2 };
   let state = learning();
-  state = applyTradeResult(state, {
-    won: false, profit: -2.5, strategyKey: 'touch:no_touch:above', family: 'touch',
-    symbol: 'R_75', confidence: 68, ev: 0.03, setupState: 'wait',
-  }, cfg, NOW).learning;
+  state = applyTradeResult(state, touchTrade({
+    profit: -2.5, confidence: 68, ev: 0.03, setupState: 'wait',
+  }), cfg, NOW).learning;
   assert.equal(state.session.halted, true);
   assert.match(state.session.haltReason, /Session loss limit/);
 });
 
-test('mistake classification explains a loss in plain language', () => {
-  const cfg = { ...AUTOPILOT_DEFAULTS, enabled: true, minConfidence: 64, minEdge: 0.02 };
+test('mistake classification explains a Touch loss in plain language', () => {
+  const cfg = { ...AUTOPILOT_DEFAULTS, minConfidence: 72, minEdge: 0.04 };
   assert.equal(mistakeReason({ setupState: 'late' }, cfg), 'late entry');
-  assert.equal(mistakeReason({ family: 'digits', z: 1.2 }, cfg), 'digit noise');
-  assert.equal(mistakeReason({ family: 'risefall', regime: 'expansion', confidence: 70, ev: 0.05 }, cfg), 'expansion whipsaw');
-  assert.equal(mistakeReason({ family: 'touch', confidence: 65, ev: 0.05 }, cfg), 'thin touch edge');
-  assert.equal(mistakeReason({ family: 'risefall', confidence: 66, ev: 0.03, regime: 'normal' }, cfg), 'thin confidence');
+  assert.equal(mistakeReason({ expirySeconds: 45, confidence: 80, ev: 0.05 }, cfg), 'short expiry');
+  assert.equal(mistakeReason({ regime: 'expansion', confidence: 70, ev: 0.05 }, cfg), 'expansion whipsaw');
+  assert.equal(mistakeReason({ regime: 'normal', confidence: 65, ev: 0.05 }, cfg), 'thin touch edge');
+  assert.equal(mistakeReason({ regime: 'normal', confidence: 74, ev: 0.05 }, cfg), 'thin confidence');
+  assert.equal(mistakeReason({ regime: 'normal', confidence: 80, ev: 0.03 }, cfg), 'thin EV');
 });
 
-test('payout estimates cover the six offered digit contracts', () => {
-  for (const [side, digit] of [['over', 2], ['over', 3], ['over', 4], ['under', 6], ['under', 7], ['under', 8]]) {
-    const p = estimatePayout({ family: 'digits', side, digit });
-    assert.ok(p > 1);
-  }
+test('payout estimates cover both Touch sides', () => {
+  assert.equal(estimatePayout({ side: 'touch' }), 1.75);
+  assert.equal(estimatePayout({ side: 'no_touch' }), 1.35);
 });
 
-
-test('the controller scans, places a digit order and learns from the settlement', () => {
+test('the controller scans, places a Touch order and learns from the settlement', () => {
   const { terminal, client } = makeTerminal();
   client.autoTrade = true;
-  const tape = tickTape(1000, 7, 0.0002, 0.0004);
-  // Force the last digit into 5..9 so the over/under read is unmistakable.
-  tape.prices = tape.prices.map((p, i) => +(Math.floor(p * 100) / 100 + (5 + (i % 5)) / 10000).toFixed(4));
-  loadTape(terminal, 'R_75', tape);
+  loadTape(terminal, 'R_75', tickTape(900, 18, 0, 0.0008));
 
   const engine = new Autopilot({ terminal, now: () => NOW });
   engine.attach();
-  const armed = engine.arm();
-  assert.equal(armed.ok, true);
+  assert.equal(engine.arm().ok, true);
   assert.equal(engine.config.enabled, true);
 
   engine._scan(NOW);
   assert.equal(client.proposals().length, 1);
-  assert.equal(client.lastProposal().contract_type, 'DIGITOVER');
-  assert.equal(client.lastProposal().duration, 1);
+  const proposal = client.lastProposal();
+  assert.equal(proposal.contract_type, 'ONETOUCH');
+  assert.equal(proposal.duration_unit, 'm');
+  assert.equal(proposal.duration, 3);
   assert.equal(terminal.lastOrder.source, 'autopilot');
-  assert.equal(terminal.lastOrder.strategyKey, 'digits:over:4');
+  assert.equal(terminal.lastOrder.strategyKey, 'touch:touch:below');
   assert.equal(terminal.positions.length, 1);
+  assert.equal(terminal.positions[0].kind, 'touch');
+  assert.equal(engine._pending.touch.expiryLabel, '3m');
 
   terminal._onContract({ contract_id: 9001, status: 'won', profit: 0.95, is_sold: 1 });
   assert.deepEqual(engine._pending, {});
-  assert.equal(engine.learning.lanes.digits.wins, 1);
+  assert.equal(engine.learning.lanes.touch.wins, 1);
   assert.equal(engine.learning.totals.trades, 1);
   assert.equal(engine.learning.totals.wins, 1);
-  assert.ok(engine.learning.weights.digits > 1);
+  assert.ok(engine.learning.weights.touch > 1);
   assert.equal(engine.learning.session.wins, 1);
   assert.match(engine.snapshot().status.reason, /WIN/);
 });
 
+test('a duration rejection rolls back the counters and raises the floor', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = false;
+  const realSend = client.send.bind(client);
+  client.send = obj => {
+    if (obj.proposal) {
+      client.sent.push(obj);
+      client.emit('message', { msg_type: 'error', error: { message: 'Contract duration is invalid' } });
+      return true;
+    }
+    return realSend(obj);
+  };
+  loadTape(terminal, 'R_75', tickTape(900, 18, 0, 0.0008));
 
-test('the autopilot considers every offered over/under contract', () => {
-  const six = [
-    { side: 'over', digit: 2, label: 'OVER 2', win: 0.9, base: 0.7, z: 3 },
-    { side: 'over', digit: 3, label: 'OVER 3', win: 0.9, base: 0.6, z: 3 },
-    { side: 'over', digit: 4, label: 'OVER 4', win: 0.9, base: 0.5, z: 3 },
-    { side: 'under', digit: 6, label: 'UNDER 6', win: 0.9, base: 0.6, z: 3 },
-    { side: 'under', digit: 7, label: 'UNDER 7', win: 0.9, base: 0.7, z: 3 },
-    { side: 'under', digit: 8, label: 'UNDER 8', win: 0.9, base: 0.8, z: 3 },
-  ];
-  const rows = candidatesForMarket({
-    symbol: 'R_75', price: 1000, pip: 4, now: NOW, learning: learning(),
-    pulse: pulse({
-      riseFall: { ok: false }, touch: { ok: false },
-      digit: { ok: true, best: six[2], candidates: six, recentWin: 0.9, confidence: 90 },
-    }),
-  }).filter(r => r.family === 'digits');
-  assert.deepEqual(rows.map(r => r.key).sort(), [
-    'digits:over:2', 'digits:over:3', 'digits:over:4',
-    'digits:under:6', 'digits:under:7', 'digits:under:8',
-  ]);
+  const engine = new Autopilot({ terminal, now: () => NOW });
+  engine.attach();
+  assert.equal(engine.arm().ok, true);
+  engine._scan(NOW);
+
+  assert.equal(engine.learning.durationFloors.R_75, 300, '3m rejection moves to the next rung');
+  assert.equal(engine.learning.session.trades, 0);
+  assert.equal(engine.learning.lanes.touch.trades, 0);
+  assert.deepEqual(engine._pending, {});
+  assert.equal(engine.snapshot().status.state, 'rejected');
+
+  engine._scan(NOW + 130000);
+  assert.equal(client.proposals().length, 2);
+  assert.equal(client.lastProposal().duration, 5);
+  assert.equal(client.lastProposal().duration_unit, 'm');
 });
 
+test('the controller never places anything but Touch / No Touch', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  loadTape(terminal, 'R_75', tickTape(900, 18, 0, 0.0008));
+  const engine = new Autopilot({ terminal, now: () => NOW });
+  engine.attach();
+  engine.arm();
+  engine._scan(NOW);
+  assert.ok(client.proposals().length > 0);
+  for (const p of client.proposals()) {
+    assert.ok(['ONETOUCH', 'NOTOUCH'].includes(p.contract_type), p.contract_type);
+  }
+});
 
 test('the controller arms demo immediately but real only after confirmation', () => {
   const fakeTerminal = accountType => ({
@@ -307,7 +392,6 @@ test('the controller arms demo immediately but real only after confirmation', ()
   assert.equal(real.config.realArmed, true);
 });
 
-
 test('changing account class or ending the session disarms the controller', () => {
   const fakeTerminal = {
     reports: [], store: {}, on() {}, off() {}, log() {}, toast() {},
@@ -326,44 +410,74 @@ test('changing account class or ending the session disarms the controller', () =
   assert.match(engine.snapshot().status.reason, /Session ended/);
 });
 
-
-test('the A+ filter refuses B-grade, armed and weak-skew setups', () => {
+test('the A+ filter refuses B-grade, armed and weak Touch setups', () => {
   const weak = pulse({
     grade: 'B',
     confidence: 66,
-    components: [
-      { key: 'trend', label: 'TREND', value: 0.2 },
-      { key: 'momentum', label: 'MOMENTUM', value: 0.1 },
-      { key: 'structure', label: 'STRUCTURE', value: 0.1 },
-    ],
     setup: { state: 'armed', quality: 45, bias: 'bullish' },
-    riseFall: { ok: true, side: 'rise', confidence: 68, reason: 'Weak.' },
-    digit: {
-      ok: true, best: { side: 'over', digit: 4, label: 'OVER 4', win: 0.54, base: 0.5, z: 1.4 },
-      candidates: [{ side: 'over', digit: 4, label: 'OVER 4', win: 0.54, base: 0.5, z: 1.4 }],
-      stats: null, recentWin: 0.54, confidence: 60,
-    },
-    touch: { ok: true, side: 'touch', direction: 'below', pct: 0.35, confidence: 66, expiry: { duration: 5, unit: 'm' } },
+    touch: { ...pulse().touch, confidence: 66 },
   });
-  const rows = candidatesForMarket({ symbol: 'R_75', price: 1000, pip: 4, pulse: weak, now: NOW, learning: learning() });
-  assert.equal(rows.length, 0);
+  assert.equal(candidatesForMarket({
+    symbol: 'R_75', price: 1000, pip: 4, pulse: weak, tickSeconds: 2, now: NOW,
+  }).length, 0);
 });
 
-test('the family gate selects each contract lane independently', () => {
-  for (const family of ['risefall', 'digits', 'touch']) {
-    const out = decision({ family });
-    assert.equal(out.ok, true, `${family} should have an order`);
-    assert.equal(out.candidate.family, family);
-  }
+test('a thin venue quote is skipped before any contract is bought', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = true;
+  client.payoutMultiple = 1.05;
+  loadTape(terminal, 'R_75', tickTape(900, 18, 0, 0.0008));
+
+  const engine = new Autopilot({ terminal, now: () => NOW });
+  engine.attach();
+  assert.equal(engine.arm().ok, true);
+  engine._scan(NOW);
+
+  assert.equal(client.proposals().length, 1);
+  assert.equal(client.bought.length, 0);
+  assert.equal(terminal.positions.length, 0);
+  assert.deepEqual(engine._pending, {});
+  assert.equal(engine.learning.session.trades, 0);
+  assert.equal(engine.learning.lanes.touch.trades, 0);
+  assert.equal(engine.snapshot().status.state, 'rejected');
+  assert.match(engine.snapshot().status.reason, /Quote EV/);
 });
 
-test('a halted lane does not stop the other contract lanes', () => {
-  const halted = learning({
-    lanes: {
-      digits: { halted: true, haltReason: 'Over/Under lane stopped after 2 losses.' },
-    },
-  });
-  assert.equal(decision({ family: 'digits', learning: halted }).state, 'lane-halted');
-  assert.equal(decision({ family: 'risefall', learning: halted }).ok, true);
-  assert.equal(decision({ family: 'touch', learning: halted }).ok, true);
+test('a barrier rejection widens that symbol and re-plans the expiry', () => {
+  const { terminal, client } = makeTerminal();
+  client.autoTrade = false;
+  const realSend = client.send.bind(client);
+  client.send = obj => {
+    if (obj.proposal) {
+      client.sent.push(obj);
+      client.emit('message', { msg_type: 'error', error: { message: 'Barrier is not valid' } });
+      return true;
+    }
+    return realSend(obj);
+  };
+  loadTape(terminal, 'R_75', tickTape(900, 18, 0, 0.0008));
+
+  const engine = new Autopilot({ terminal, now: () => NOW });
+  engine.attach();
+  engine.arm();
+  engine._scan(NOW);
+
+  const first = +client.lastProposal().barrier;
+  assert.equal(engine.learning.durationFloors.R_75, undefined);
+  assert.ok(engine.learning.barrierFloors.R_75 > 0.3);
+  assert.equal(engine.learning.session.trades, 0);
+  assert.deepEqual(engine._pending, {});
+
+  engine._scan(NOW + 70000);
+  assert.equal(client.proposals().length, 2);
+  const second = client.lastProposal();
+  assert.ok(+second.barrier < first, 'the barrier moved farther from spot');
+  assert.ok(['m'].includes(second.duration_unit));
+  assert.ok(second.duration >= 5);
+});
+
+test('barrier floors survive normalisation', () => {
+  const state = normalizeLearning({ barrierFloors: { R_75: 0.3045, BAD: -1 } }, NOW);
+  assert.equal(state.barrierFloors.R_75, 0.3045);
+  assert.equal(state.barrierFloors.BAD, undefined);
 });

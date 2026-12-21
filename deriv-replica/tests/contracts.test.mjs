@@ -53,6 +53,14 @@ test('buildTouchProposal carries the barrier, duration and stake', () => {
   assert.equal(p.basis, 'stake');
 });
 
+test('buildTouchProposal accepts a seconds expiry and rejects an unknown unit', () => {
+  const fast = buildTouchProposal({ side: 'touch', barrier: 1000.2, stake: 0.35, duration: 45, unit: 's', symbol: 'R_75' });
+  assert.equal(fast.duration, 45);
+  assert.equal(fast.duration_unit, 's');
+  const fallback = buildTouchProposal({ side: 'touch', barrier: 1000.2, stake: 0.35, duration: 5, unit: 'ticks', symbol: 'R_75' });
+  assert.equal(fallback.duration_unit, 'm');
+});
+
 
 test('the multiplier family maps sides to MULTUP / MULTDOWN', () => {
   assert.deepEqual(MULTIPLIER_SIDES.map(s => s.contract), ['MULTUP', 'MULTDOWN']);

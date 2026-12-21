@@ -1,7 +1,7 @@
 import React from 'react';
 import { fmtCurrency } from '../lib/format.js';
 
-const FAMILY_LABELS = { risefall: 'RISE/FALL', digits: 'OVER/UNDER', touch: 'TOUCH' };
+const FAMILY_LABELS = { touch: 'TOUCH' };
 const STATE_LABELS = {
   off: 'OFF',
   armed: 'ARMED',
@@ -76,10 +76,13 @@ export default function AutopilotPanel({
   const worst = worstMarket(learning.markets);
   const pending = snap.pending;
   const pendings = Object.values(snap.pendings || (pending ? { [pending.family]: pending } : {}));
-  const lanes = learning.lanes || {};
-  const openByFamily = snap.openByFamily || {};
-  const laneCap = Math.max(1, Math.ceil((cfg.maxTrades || 12) / 3));
+  const lane = learning.lanes?.touch || {};
+  const openTouch = snap.openByFamily?.touch || 0;
+  const laneCap = Math.max(1, Math.round(cfg.maxTrades || 12));
   const lastDecision = snap.lastDecision;
+  const autoExpiry = pending?.expiryLabel
+    || lastDecision?.candidate?.expiryLabel
+    || (lastDecision?.expiry ?? 'AUTO');
 
   const arm = () => {
     if (!loggedIn) { onLogin?.(); return; }
@@ -92,7 +95,7 @@ export default function AutopilotPanel({
     <section className={`auto${enabled ? ' is-armed' : ''}${real ? ' is-real' : ''}`}>
       <div className="auto__eyebrow">
         <span>AUTOPILOT</span>
-        <span className="auto__eyebrow-sub">A+ only · {real ? 'REAL' : 'DEMO'}</span>
+        <span className="auto__eyebrow-sub">TOUCH / NO TOUCH · A+ only · {real ? 'REAL' : 'DEMO'}</span>
       </div>
 
       <div className="auto__head">
@@ -125,11 +128,11 @@ export default function AutopilotPanel({
 
       <div className="auto__grid">
         <div><span>TRADES</span><b>{session.trades ?? 0}<i>/{cfg.maxTrades ?? '—'}</i></b></div>
-        <div><span>OPEN</span><b>{state?.positions?.length ?? 0}</b></div>
+        <div><span>OPEN TOUCH</span><b>{openTouch}</b></div>
+        <div><span>AUTO EXPIRY</span><b>{autoExpiry}</b></div>
         <div><span>SESSION</span><b className={(session.pnl ?? 0) >= 0 ? 'is-up' : 'is-down'}>{(session.pnl ?? 0) >= 0 ? '+' : ''}{Number(session.pnl || 0).toFixed(2)} <i>{state?.currency || 'USD'}</i></b></div>
         <div><span>STREAK</span><b className={session.consecutiveLosses ? 'is-down' : ''}>{session.consecutiveLosses ?? 0}L</b></div>
         <div><span>THRESHOLD</span><b>{snap.threshold ?? cfg.minConfidence}%</b></div>
-        <div><span>NEXT STAKE</span><b>{fmtCurrency(Number(cfg.baseStake || 0) * Number(learning.stakeFactor || 1), 'USD')}</b></div>
       </div>
 
       <div className="auto__learning">
@@ -140,43 +143,37 @@ export default function AutopilotPanel({
           </span>
         </div>
         <div className="auto__weights">
-          {Object.entries(learning.weights || {}).map(([family, weight]) => (
-            <div className="auto__weight" key={family}>
-              <span>{FAMILY_LABELS[family] || family}</span>
-              <i><b style={{ width: `${Math.min(100, (weight / 1.6) * 100)}%` }} /></i>
-              <em>{Number(weight).toFixed(2)}×</em>
-            </div>
-          ))}
+          <div className="auto__weight">
+            <span>TOUCH / NO TOUCH</span>
+            <i><b style={{ width: `${Math.min(100, (Number(learning.weights?.touch || 1) / 1.6) * 100)}%` }} /></i>
+            <em>{Number(learning.weights?.touch || 1).toFixed(2)}×</em>
+          </div>
         </div>
         <div className="auto__markets">
           <span>BEST {best ? `${best.sym} ${best.wr.toFixed(0)}%` : '—'}</span>
           <span>WORST {worst ? `${worst.sym} ${worst.wr.toFixed(0)}%` : '—'}</span>
         </div>
+        <div className="auto__markets">
+          <span>SECONDS {learning.durations?.seconds?.trades || 0}T · {learning.durations?.seconds?.wins || 0}W</span>
+          <span>MINUTES {learning.durations?.minutes?.trades || 0}T · {learning.durations?.minutes?.wins || 0}W</span>
+        </div>
       </div>
 
       <div className="auto__lanes">
-        <div className="auto__lanes-head"><span>CONTRACT LANES</span><span>INDEPENDENT</span></div>
-        {['risefall', 'digits', 'touch'].map(family => {
-          const lane = lanes[family] || {};
-          const open = openByFamily[family] || 0;
-          const halted = !!lane.halted;
-          const state = halted ? 'HALTED' : open ? 'OPEN' : lane.trades ? 'LEARNING' : 'READY';
-          return (
-            <div className={`auto__lane${open ? ' is-open' : ''}${halted ? ' is-halted' : ''}`} key={family}>
-              <span>{FAMILY_LABELS[family]}</span>
-              <b>{lane.trades || 0}/{laneCap}</b>
-              <em>{lane.wins || 0}W/{lane.losses || 0}L · {fmtCurrency(lane.pnl || 0, snap.currency || 'USD')}</em>
-              <i>{state}</i>
-            </div>
-          );
-        })}
+        <div className="auto__lanes-head"><span>TOUCH LANE</span><span>AUTO EXPIRY</span></div>
+        <div className={`auto__lane${openTouch ? ' is-open' : ''}${lane.halted ? ' is-halted' : ''}`}>
+          <span>{FAMILY_LABELS.touch}</span>
+          <b>{lane.trades || 0}/{laneCap}</b>
+          <em>{lane.wins || 0}W/{lane.losses || 0}L · {fmtCurrency(lane.pnl || 0, snap.currency || 'USD')}</em>
+          <i>{lane.halted ? 'HALTED' : openTouch ? 'OPEN' : lane.trades ? 'LEARNING' : 'READY'}</i>
+        </div>
       </div>
 
       {!!pendings.length && (
         <div className="auto__pending auto__pending--list">
           {pendings.map(p => (
             <div className="auto__pending-row" key={`${p.family}:${p.key}`}>
-              <span>{FAMILY_LABELS[p.family] || 'LIVE'}</span>
+              <span>{p.expiryLabel || FAMILY_LABELS[p.family] || 'LIVE'}</span>
               <b>{p.label} · {p.symbol}</b>
               <em>{p.confidence}% · EV {(p.ev * 100).toFixed(0)}%</em>
             </div>
@@ -190,7 +187,7 @@ export default function AutopilotPanel({
           {learning.mistakes.slice(0, 3).map((m, i) => (
             <div className="auto__list-row is-loss" key={`${m.at}-${i}`}>
               <span>{m.reason}</span>
-              <b>{m.symbol} {String(m.key || '').split(':').join(' ')}</b>
+              <b>{m.symbol} {String(m.key || '').split(':').join(' ')}{m.expiry ? ` · ${m.expiry}` : ''}</b>
             </div>
           ))}
         </div>
@@ -202,7 +199,7 @@ export default function AutopilotPanel({
           {learning.decisions.slice(0, 3).map((d, i) => (
             <div className={`auto__list-row is-${d.state}`} key={`${d.at}-${i}`}>
               <span>{STATE_LABELS[d.state] || d.state}</span>
-              <b>{d.label ? `${d.label} ${d.symbol}` : d.reason}</b>
+              <b>{d.label ? `${d.label} ${d.symbol}${d.expiry ? ` · ${d.expiry}` : ''}` : d.reason}</b>
             </div>
           ))}
         </div>
@@ -242,21 +239,17 @@ export default function AutopilotPanel({
               <input type="number" min="0.35" max="1000" step="0.35" value={cfg.maxSessionLoss} onChange={e => onConfig({ maxSessionLoss: +e.target.value })} />
             </label>
           </div>
-          <div className="auto__families">
-            {Object.entries(FAMILY_LABELS).map(([family, label]) => (
-              <button
-                key={family}
-                type="button"
-                className={cfg.families?.includes(family) ? 'is-active' : ''}
-                onClick={() => {
-                  const set = new Set(cfg.families || []);
-                  if (set.has(family)) set.delete(family); else set.add(family);
-                  if (!set.size) return;
-                  onConfig({ families: [...set] });
-                }}
-              >{label}</button>
-            ))}
+          <div className="auto__two">
+            <label className="auto__field">
+              <span>MIN EXPIRY · S</span>
+              <input type="number" min="15" max="3600" step="15" value={cfg.minExpirySec} onChange={e => onConfig({ minExpirySec: +e.target.value })} />
+            </label>
+            <label className="auto__field">
+              <span>MAX EXPIRY · S</span>
+              <input type="number" min="15" max="86400" step="15" value={cfg.maxExpirySec} onChange={e => onConfig({ maxExpirySec: +e.target.value })} />
+            </label>
           </div>
+          <p className="auto__note">Touch/No Touch only. The bot picks seconds or minutes from the volatility model and the venue's duration range.</p>
           {confirmReset ? (
             <div className="auto__reset-confirm">
               <span>Clear all learned weights and mistakes?</span>

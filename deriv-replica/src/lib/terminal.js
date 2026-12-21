@@ -8,6 +8,7 @@ import { MarketStore, IMPORT_TICKS, HISTORY_PAGE } from './marketStore.js';
 import { DIGIT_MARKETS } from './digits.js';
 import { decimalsFor } from './symbols.js';
 import { buildTouchProposal, buildMultiplierProposal, buildRiseFallProposal, buildDigitProposal, touchContract } from './contracts.js';
+import { touchBoundsFromContracts } from './touch.js';
 import { pendingHit, pendingSpec, validatePendingOrder } from './pendingOrders.js';
 import { onTick } from './ticker.js';
 import { CURRENCY, DEFAULT_STAKE } from './format.js';
@@ -47,6 +48,8 @@ export class Terminal {
     this.worstTrade = 0;
 
     this.lastOrder = null;
+    this._touchBounds = new Map();
+    this._touchBoundsPending = new Set();
     this._lastTickAt = 0;
     this._watchdog = null;
     this._sendingTimeout = null;
@@ -158,6 +161,26 @@ export class Terminal {
     return this.client?.auth ? this.accountCurrency() : 'USD';
   }
 
+  // The venue's Touch duration range for a market, from `contracts_for`. The
+  // first call kicks off the request and returns null; callers fall back to the
+  // desk's own ladder until the catalogue arrives.
+  touchBounds(symbol) {
+    if (!symbol) return null;
+    if (this._touchBounds.has(symbol)) return this._touchBounds.get(symbol);
+    if (!this._touchBoundsPending.has(symbol) && this.client?.requestContractsFor) {
+      this._touchBoundsPending.add(symbol);
+      const reqId = this.client.requestContractsFor(symbol, msg => {
+        this._touchBoundsPending.delete(symbol);
+        if (!msg?.contracts_for) return; // transient error: retry on the next scan
+        const bounds = touchBoundsFromContracts(msg.contracts_for);
+        this._touchBounds.set(symbol, bounds);
+        if (bounds) this.emit('state', this.snapshot());
+      });
+      if (reqId == null) this._touchBoundsPending.delete(symbol);
+    }
+    return null;
+  }
+
   switchAccount(accountId) { return this.client?.switchAccount(accountId); }
 
   // ── snapshot for React ──────────────────────────────────────────────────
@@ -253,7 +276,7 @@ export class Terminal {
   // ── manual Touch / No Touch ─────────────────────────────────────────────
   // `side` is 'touch' | 'no_touch'; `barrier` is an absolute price. The UI
   // derives it from spot so the number on screen is the number sent.
-  placeTouch({ side, barrier, stake, duration, unit, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null }) {
+  placeTouch({ side, barrier, stake, duration, unit, symbol, source = 'manual', strategyKey = null, confidence = null, payout = null, prob = null, minEdge = null }) {
     if (!this.client?.auth) { this.log('[TRADE] Authorize first', 'e'); this.toast('Log in to place a trade', 'w'); return false; }
     if (this.activeContracts.has('sending') || this.activeContracts.has('pending')) {
       this.toast('A proposal is already in flight — wait a moment', 'w');
@@ -266,7 +289,7 @@ export class Terminal {
     this.lastOrder = {
       kind: 'touch', contract: raw.contract_type, side, symbol: sym, barrier: b,
       duration: raw.duration, unit: raw.duration_unit, stake: raw.amount,
-      source, strategyKey, confidence, payout,
+      source, strategyKey, confidence, payout, prob, minEdge,
     };
     this.log(`[TRADE] ${raw.contract_type} ${raw.currency} ${raw.amount.toFixed(2)} ${sym} ${raw.duration}${raw.duration_unit} @ ${raw.barrier}`, 't');
     this.activeContracts.set('sending', { time: Date.now() });
@@ -466,12 +489,14 @@ export class Terminal {
     if (!ok) {
       this.activeContracts.delete('sending');
       this.log('[TRADE] WS not open', 'e');
+      this.emit('proposal-error', { error: { message: 'Trading socket is not open' }, order: this.lastOrder });
       return;
     }
     if (this._sendingTimeout) clearTimeout(this._sendingTimeout);
     this._sendingTimeout = setTimeout(() => {
       this.activeContracts.delete('sending');
       this.log(`[TRADE] Proposal timed out (no response in ${PROPOSAL_TIMEOUT / 1000}s)`, 'w');
+      this.emit('proposal-error', { error: { message: 'Proposal timed out' }, order: this.lastOrder });
     }, PROPOSAL_TIMEOUT);
     this._sendingTimeout.unref?.();
   }
@@ -483,11 +508,32 @@ export class Terminal {
       const reason = msg.error?.message || 'unknown';
       this.log(`[PROP] Rejected: ${reason}`, 'e');
       this.toast(`Rejected: ${reason}`, 'w');
+      this.emit('proposal-error', { error: msg.error || { message: reason }, order: this.lastOrder });
       return;
     }
     const p = msg.proposal;
     this.activeContracts.delete('sending');
     if (this.activeContracts.has('pending')) { this.log('[PROP] Buy already in flight — skip duplicate', 'w'); return; }
+    // The venue's quote is authoritative. Record the real multiple on the
+    // order so the book and the autopilot learn from the price actually paid.
+    const ask = +p.ask_price;
+    const total = +p.payout;
+    const multiple = ask > 0 && total > 0 ? total / ask : null;
+    if (this.lastOrder?.source === 'autopilot' && multiple != null
+      && Number.isFinite(+this.lastOrder.minEdge) && Number.isFinite(+this.lastOrder.prob)) {
+      const ev = +this.lastOrder.prob * multiple - 1;
+      if (ev < +this.lastOrder.minEdge) {
+        const gate = (+this.lastOrder.minEdge * 100).toFixed(0);
+        this.log(`[PROP] Quote EV ${(ev * 100).toFixed(1)}% below the ${gate}% gate — skipped`, 'w');
+        this.toast(`Quote edge too thin (${(ev * 100).toFixed(1)}%)`, 'w');
+        this.emit('proposal-error', {
+          error: { message: `Quote EV ${(ev * 100).toFixed(1)}% below the ${gate}% gate` },
+          order: this.lastOrder,
+        });
+        return;
+      }
+    }
+    if (this.lastOrder && multiple != null) this.lastOrder.payout = +multiple.toFixed(3);
     this.activeContracts.set('pending', { id: p.id, price: p.ask_price, time: Date.now() });
     if (!this.client?.buy(p.id, p.ask_price, this.lastOrder?.limitOrder)) this.log('[PROP] WS not open for buy', 'e');
   }
@@ -511,7 +557,6 @@ export class Terminal {
       contractType: o.contract || b.contract_type || 'TOUCH',
       symbol: sym,
       stake: b.buy_price,
-      payout: b.payout ?? null,
       barrier: o.barrier ?? null,
       digit: o.digit ?? null,
       ticks: o.ticks ?? null,
@@ -579,6 +624,8 @@ export class Terminal {
       payout: pos?.payout ?? this.lastOrder?.payout ?? null,
       side: pos?.side || this.lastOrder?.side || null,
       digit: pos?.digit ?? this.lastOrder?.digit ?? null,
+      duration: pos?.duration ?? this.lastOrder?.duration ?? null,
+      unit: pos?.unit ?? this.lastOrder?.unit ?? null,
       time: new Date().toLocaleTimeString(),
     }, ...this.reports].slice(0, 500);
     this.positions = this.positions.filter(x => x.id !== c.contract_id);
@@ -591,12 +638,14 @@ export class Terminal {
 
   _onError(msg) {
     if (this._sendingTimeout) { clearTimeout(this._sendingTimeout); this._sendingTimeout = null; }
+    const orderInFlight = this.activeContracts.has('sending') || this.activeContracts.has('pending');
     this.activeContracts.delete('sending');
     this.activeContracts.delete('pending');
     if (msg.error) {
       const text = msg.error.message || JSON.stringify(msg.error);
       this.log(`[API] ${text}`, 'e');
       this.toast(text, 'w');
+      if (orderInFlight) this.emit('proposal-error', { error: msg.error, order: this.lastOrder });
     }
   }
 

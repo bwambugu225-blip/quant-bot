@@ -5,7 +5,15 @@ A deliberately minimal Deriv synthetics terminal. Twelve digit markets, one
 
 - **Rise / Fall** — `CALL` / `PUT` on 1–10 ticks.
 - **Over / Under** — `DIGITOVER` / `DIGITUNDER` on over 2/3/4 and under 6/7/8.
-- **Touch / No Touch** — percentage barrier with a minute expiry.
+- **Touch / No Touch** — percentage barrier with an expiry in seconds or
+  minutes.
+
+The optional **autopilot trades Touch / No Touch only**. It turns ATR into a
+per-second volatility, calibrates the barrier so the modelled touch probability
+sits in a sensible band, and picks the shortest viable expiry from a
+seconds/minutes ladder. The venue's `contracts_for` duration range and any
+learned floor narrow that ladder, and a rejected duration moves the bot to the
+next rung.
 
 ## PULSE
 
@@ -15,7 +23,8 @@ swings via `analyzePriceAction`). Volatility is classified as expansion, normal
 or compression. The score runs −100…+100 and drives:
 
 - the Rise/Fall side, refused when the components disagree;
-- the Touch plan (side, barrier distance from ATR, expiry);
+- the Touch direction and the manual Touch plan (side, barrier distance from
+  ATR); the autopilot re-plans the barrier and expiry in `touch.js`;
 - a separate digit read: the last-digit frequency of the recent tape, tested
   against each contract's base rate with a binomial z-score.
 

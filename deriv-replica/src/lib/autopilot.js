@@ -1,19 +1,29 @@
-// Adaptive autopilot for the twelve digit markets.
+// Adaptive Touch / No Touch autopilot for the twelve digit markets.
 //
-// The desk's PULSE engine describes the tape; this module decides which of the
-// three contract families (Rise/Fall, Over/Under, Touch/No Touch) is worth
-// taking, sizes it against a hard risk budget and learns from every settlement.
-// It is deterministic on purpose: every decision can be explained, replayed and
-// tested without a browser or a model call.
-import { DIGIT_MARKETS, digitCandidates, digitStats } from './digits.js';
+// The desk's PULSE engine describes the tape; this module decides whether the
+// touch plan is worth taking, sizes it against a hard risk budget and learns
+// from every settlement. A Touch contract only needs the price to reach the
+// barrier once before expiry, so the barrier and the expiry are planned
+// together: `touch.js` turns ATR into a per-second volatility, calibrates the
+// barrier and picks the shortest viable rung of the seconds/minutes ladder.
+//
+// It is deterministic on purpose: every decision can be explained, replayed
+// and tested without a browser or a model call.
+import { DIGIT_MARKETS } from './digits.js';
 import { computePulse } from './signalEngine.js';
-import { decimalsFor, barrierDecimals } from './symbols.js';
+import { decimalsFor, barrierDecimals, tickSeconds } from './symbols.js';
 import { barrierFromPercent } from './contracts.js';
 import { convert, venueMin } from './format.js';
 import { DESK_TICK_SIZE } from './marketStore.js';
+import {
+  planTouch, sigmaPerSecond, expirySeconds, expiryLabel, formatSeconds, nextExpiryRung,
+  TOUCH_MIN_PCT, TOUCH_MAX_PCT,
+} from './touch.js';
 
-export const AUTOPILOT_VERSION = 1;
+export const AUTOPILOT_VERSION = 2;
 const STORAGE_KEY = 'synth_autopilot_v1';
+
+export const AUTOPILOT_FAMILY = 'touch';
 
 export const AUTOPILOT_DEFAULTS = Object.freeze({
   enabled: false,
@@ -30,9 +40,8 @@ export const AUTOPILOT_DEFAULTS = Object.freeze({
   maxDailyLoss: 12,
   takeProfit: 0,
   scanMs: 6000,
-  ticks: 5,
-  touchDuration: 2,
-  families: ['risefall', 'digits', 'touch'],
+  minExpirySec: 15,
+  maxExpirySec: 1800,
   real: Object.freeze({
     minConfidence: 82,
     minEdge: 0.08,
@@ -46,27 +55,16 @@ export const AUTOPILOT_DEFAULTS = Object.freeze({
     maxDailyLoss: 6,
     takeProfit: 0,
     scanMs: 10000,
-    ticks: 5,
-    touchDuration: 2,
+    minExpirySec: 15,
+    maxExpirySec: 900,
   }),
 });
 
-// Public payout estimates. They are deliberately conservative: the gate needs
-// a positive edge after the venue's real quote, not a perfect quote model.
-export const EST_PAYOUT = Object.freeze({
-  risefall: 1.92,
-  touch: 1.75,
-  no_touch: 1.35,
-  'digits:over:2': 1.40,
-  'digits:over:3': 1.63,
-  'digits:over:4': 1.95,
-  'digits:under:6': 1.63,
-  'digits:under:7': 1.40,
-  'digits:under:8': 1.23,
-});
+// Conservative payout multiples. The venue quote is authoritative; these only
+// let the gate reason before a proposal is priced.
+export const EST_PAYOUT = Object.freeze({ touch: 1.75, no_touch: 1.35 });
 
-const FAMILIES = ['risefall', 'digits', 'touch'];
-const FAMILY_NAMES = { risefall: 'Rise/Fall', digits: 'Over/Under', touch: 'Touch/No Touch' };
+const FAMILY_NAMES = { touch: 'Touch/No Touch' };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const num = (v, fallback) => (Number.isFinite(+v) ? +v : fallback);
 const isNum = v => v != null && Number.isFinite(+v);
@@ -82,14 +80,18 @@ function clone(v) {
 
 export function normalizeAutopilot(raw) {
   const c = raw && typeof raw === 'object' ? raw : {};
-  const families = Array.isArray(c.families)
-    ? c.families.filter(f => FAMILIES.includes(f))
-    : AUTOPILOT_DEFAULTS.families.slice();
   const real = c.real && typeof c.real === 'object' ? c.real : {};
   const pick = (source, key, lo, hi) => clamp(
     num(source[key], AUTOPILOT_DEFAULTS[key]),
     lo,
     hi,
+  );
+  const minExpirySec = pick(c, 'minExpirySec', 15, 3600);
+  const maxExpirySec = Math.max(minExpirySec, pick(c, 'maxExpirySec', minExpirySec, 86400));
+  const realMinExpirySec = clamp(num(real.minExpirySec, AUTOPILOT_DEFAULTS.real.minExpirySec), 15, 3600);
+  const realMaxExpirySec = Math.max(
+    realMinExpirySec,
+    clamp(num(real.maxExpirySec, AUTOPILOT_DEFAULTS.real.maxExpirySec), 15, 86400),
   );
   return {
     enabled: false,
@@ -106,9 +108,8 @@ export function normalizeAutopilot(raw) {
     maxDailyLoss: clamp(num(c.maxDailyLoss, AUTOPILOT_DEFAULTS.maxDailyLoss), 0.35, 5000),
     takeProfit: clamp(num(c.takeProfit, AUTOPILOT_DEFAULTS.takeProfit), 0, 5000),
     scanMs: clamp(Math.round(num(c.scanMs, AUTOPILOT_DEFAULTS.scanMs)), 1000, 120000),
-    ticks: clamp(Math.round(num(c.ticks, AUTOPILOT_DEFAULTS.ticks)), 1, 10),
-    touchDuration: clamp(Math.round(num(c.touchDuration, AUTOPILOT_DEFAULTS.touchDuration)), 1, 60),
-    families: families.length ? families : AUTOPILOT_DEFAULTS.families.slice(),
+    minExpirySec,
+    maxExpirySec,
     real: {
       minConfidence: clamp(num(real.minConfidence, AUTOPILOT_DEFAULTS.real.minConfidence), 50, 95),
       minEdge: clamp(num(real.minEdge, AUTOPILOT_DEFAULTS.real.minEdge), 0, 0.5),
@@ -122,8 +123,8 @@ export function normalizeAutopilot(raw) {
       maxDailyLoss: clamp(num(real.maxDailyLoss, AUTOPILOT_DEFAULTS.real.maxDailyLoss), 0.35, 5000),
       takeProfit: clamp(num(real.takeProfit, AUTOPILOT_DEFAULTS.real.takeProfit), 0, 5000),
       scanMs: clamp(Math.round(num(real.scanMs, AUTOPILOT_DEFAULTS.real.scanMs)), 1000, 120000),
-      ticks: clamp(Math.round(num(real.ticks, AUTOPILOT_DEFAULTS.real.ticks)), 1, 10),
-      touchDuration: clamp(Math.round(num(real.touchDuration, AUTOPILOT_DEFAULTS.real.touchDuration)), 1, 60),
+      minExpirySec: realMinExpirySec,
+      maxExpirySec: realMaxExpirySec,
     },
   };
 }
@@ -139,7 +140,7 @@ export function effectiveConfig(config, accountType = 'demo') {
 }
 
 export function laneTradeCap(cfg) {
-  return Math.max(1, Math.ceil((cfg?.maxTrades || AUTOPILOT_DEFAULTS.maxTrades) / FAMILIES.length));
+  return Math.max(1, Math.round(cfg?.maxTrades || AUTOPILOT_DEFAULTS.maxTrades));
 }
 
 function emptySession() {
@@ -150,8 +151,7 @@ function emptySession() {
 }
 
 export function normalizeFamily(family) {
-  if (family === 'digit') return 'digits';
-  return FAMILIES.includes(family) ? family : null;
+  return family === 'touch' || family === 'no_touch' ? AUTOPILOT_FAMILY : null;
 }
 
 function emptyLane() {
@@ -162,7 +162,7 @@ function emptyLane() {
 }
 
 function emptyLanes() {
-  return { risefall: emptyLane(), digits: emptyLane(), touch: emptyLane() };
+  return { touch: emptyLane() };
 }
 
 function normalizeLane(raw) {
@@ -179,12 +179,19 @@ function normalizeLane(raw) {
   return lane;
 }
 
+function emptyDuration() {
+  return { trades: 0, wins: 0, losses: 0, pnl: 0 };
+}
+
 export function defaultLearning(now = Date.now()) {
   return {
     version: AUTOPILOT_VERSION,
-    weights: { risefall: 1, digits: 1, touch: 1 },
+    weights: { touch: 1 },
     strategies: {},
     markets: {},
+    durationFloors: {},
+    barrierFloors: {},
+    durations: { seconds: emptyDuration(), minutes: emptyDuration() },
     threshold: AUTOPILOT_DEFAULTS.minConfidence,
     stakeFactor: 1,
     session: emptySession(),
@@ -198,14 +205,37 @@ export function defaultLearning(now = Date.now()) {
   };
 }
 
+function normalizeDuration(raw) {
+  const d = { ...emptyDuration(), ...(raw && typeof raw === 'object' ? raw : {}) };
+  d.trades = Math.max(0, Math.round(num(d.trades, 0)));
+  d.wins = Math.max(0, Math.round(num(d.wins, 0)));
+  d.losses = Math.max(0, Math.round(num(d.losses, 0)));
+  d.pnl = num(d.pnl, 0);
+  return d;
+}
+
 export function normalizeLearning(raw, now = Date.now()) {
   const base = defaultLearning(now);
   if (!raw || typeof raw !== 'object') return base;
   const out = { ...base, ...raw };
-  out.weights = { ...base.weights, ...(raw.weights || {}) };
-  FAMILIES.forEach(f => { out.weights[f] = clamp(num(out.weights[f], 1), 0.25, 1.6); });
+  out.version = AUTOPILOT_VERSION;
+  out.weights = { touch: clamp(num(raw.weights?.touch, 1), 0.25, 1.6) };
   out.strategies = { ...(raw.strategies || {}) };
   out.markets = { ...(raw.markets || {}) };
+  out.durationFloors = {};
+  for (const [sym, seconds] of Object.entries(raw.durationFloors || {})) {
+    const s = num(seconds, 0);
+    if (s > 0) out.durationFloors[sym] = clamp(Math.round(s), 15, 3600);
+  }
+  out.barrierFloors = {};
+  for (const [sym, pct] of Object.entries(raw.barrierFloors || {})) {
+    const p = num(pct, 0);
+    if (p > 0) out.barrierFloors[sym] = clamp(p, TOUCH_MIN_PCT, TOUCH_MAX_PCT);
+  }
+  out.durations = {
+    seconds: normalizeDuration(raw.durations?.seconds),
+    minutes: normalizeDuration(raw.durations?.minutes),
+  };
   out.threshold = clamp(num(raw.threshold, base.threshold), 50, 90);
   out.stakeFactor = clamp(num(raw.stakeFactor, 1), 0.35, 1.5);
   out.session = { ...base.session, ...(raw.session || {}) };
@@ -217,8 +247,7 @@ export function normalizeLearning(raw, now = Date.now()) {
   out.session.halted = !!out.session.halted;
   out.session.haltReason = String(out.session.haltReason || '');
   out.session.lastTradeAt = num(out.session.lastTradeAt, 0);
-  out.lanes = {};
-  for (const f of FAMILIES) out.lanes[f] = normalizeLane(raw.lanes?.[f]);
+  out.lanes = { touch: normalizeLane(raw.lanes?.touch) };
   const today = dayKey(now);
   out.daily = raw.daily?.date === today
     ? { ...base.daily, ...raw.daily }
@@ -241,10 +270,7 @@ export function normalizeLearning(raw, now = Date.now()) {
 
 export function estimatePayout(candidate) {
   if (!candidate) return 1;
-  if (candidate.family === 'risefall') return EST_PAYOUT.risefall;
-  if (candidate.family === 'digits') return EST_PAYOUT[`digits:${candidate.side}:${candidate.digit}`] || 1.5;
-  if (candidate.family === 'touch') return candidate.side === 'touch' ? EST_PAYOUT.touch : EST_PAYOUT.no_touch;
-  return 1;
+  return candidate.side === 'touch' ? EST_PAYOUT.touch : EST_PAYOUT.no_touch;
 }
 
 function statWeight(learning, key) {
@@ -256,7 +282,7 @@ function marketWeight(learning, symbol) {
 }
 
 function decorateCandidate(candidate, learning, now) {
-  const weight = (learning?.weights?.[candidate.family] ?? 1)
+  const weight = (learning?.weights?.[AUTOPILOT_FAMILY] ?? 1)
     * statWeight(learning, candidate.key)
     * marketWeight(learning, candidate.symbol);
   const payout = candidate.payout || estimatePayout(candidate);
@@ -269,7 +295,8 @@ function decorateCandidate(candidate, learning, now) {
   );
   const score = Math.max(0, ev) * 100 * weight
     + prob * 20
-    + clamp(candidate.confidence || 0, 0, 100) * 0.08;
+    + clamp(candidate.confidence || 0, 0, 100) * 0.08
+    - (candidate.expirySeconds || 0) / 600;
   return {
     ...candidate,
     payout,
@@ -283,113 +310,101 @@ function decorateCandidate(candidate, learning, now) {
   };
 }
 
-// Build every candidate a single market offers. The decision gate filters this
-// list by family, confidence, edge and cooldown.
-export function candidatesForMarket({ symbol, price, pip = 2, pulse, now = Date.now(), learning = defaultLearning(now) } = {}) {
-  if (!symbol || !isNum(price) || !pulse?.ok) return [];
-  const out = [];
-  const component = key => pulse.components?.find(c => c.key === key)?.value || 0;
+// Build the Touch / No Touch candidate a single market offers. The decision
+// gate then filters it by confidence, edge and cooldown.
+export function candidatesForMarket({
+  symbol,
+  price,
+  pip = 2,
+  pulse,
+  tickSeconds: cadence = 1,
+  bounds = null,
+  now = Date.now(),
+  learning = defaultLearning(now),
+  minEdge = AUTOPILOT_DEFAULTS.minEdge,
+  minExpirySec = AUTOPILOT_DEFAULTS.minExpirySec,
+  maxExpirySec = AUTOPILOT_DEFAULTS.maxExpirySec,
+} = {}) {
+  if (!symbol || !isNum(price) || !pulse?.ok || !pulse.touch?.ok) return [];
+  const t = pulse.touch;
   const gradeOK = pulse.grade === 'A+' || pulse.grade === 'A';
+  if (!gradeOK) return [];
   const confirmed = pulse.setup?.state === 'confirmed';
   const quality = pulse.setup?.quality || 0;
-  if (pulse.riseFall?.ok && pulse.bias !== 'neutral' && gradeOK && confirmed) {
-    const side = pulse.riseFall.side;
-    const dir = side === 'rise' ? 1 : -1;
-    const trend = component('trend') * dir;
-    const momentum = component('momentum') * dir;
-    const confluence = pulse.riseFall.confidence || 0;
-    if (trend > 0.2 && momentum > 0.1 && confluence >= 78) {
-      out.push({
-        family: 'risefall',
-        key: `risefall:${side}`,
-        symbol,
-        label: side === 'rise' ? 'RISE' : 'FALL',
-        side,
-        strategy: 'A+ TREND CONTINUATION',
-        ticks: 5,
-        prob: clamp(confluence / 100, 0, 1),
-        confidence: confluence,
-        payout: EST_PAYOUT.risefall,
-        setupState: pulse.setup?.state || 'wait',
-        regime: pulse.regime || 'normal',
-        reason: pulse.riseFall.reason,
-        price,
-      });
-    }
-  }
+  const side = t.side === 'touch' ? 'touch' : 'no_touch';
+  const direction = t.direction === 'above' ? 'above' : 'below';
 
-  const digit = pulse.digit;
-  const digitRows = Array.isArray(digit?.candidates) && digit.candidates.length
-    ? digit.candidates
-    : digit?.stats ? digitCandidates(digit.stats)
-      : digit?.best ? [digit.best] : [];
-  for (const b of digitRows) {
-    const tapeDigits = digit?.stats?.digits;
-    const recentDigits = Array.isArray(tapeDigits)
-      ? tapeDigits.slice(-Math.max(1, Math.floor(tapeDigits.length * 0.3)))
-      : null;
-    const recent = recentDigits
-      ? recentDigits.filter(d => (b.side === 'under' ? d < b.digit : d > b.digit)).length / recentDigits.length
-      : (b.side === digit?.best?.side && b.digit === digit?.best?.digit && isNum(digit?.recentWin) ? digit.recentWin : b.win);
-    const recentConfirmed = recent > b.base;
-    const confidence = Math.round(clamp(50 + b.z * 12 + (b.win - b.base) * 110 + (recent - b.base) * 90, 0, 100));
-    if (!(b.z >= 2.5) || !(b.win >= b.base + 0.08) || !recentConfirmed || confidence < 78) continue;
-    out.push({
-      family: 'digits',
-      key: `digits:${b.side}:${b.digit}`,
-      symbol,
-      label: b.label,
-      side: b.side,
-      digit: b.digit,
-      strategy: 'A+ DIGIT SKEW',
-      ticks: 1,
-      prob: clamp(b.win * 0.6 + recent * 0.4, 0, 1),
-      confidence,
-      payout: EST_PAYOUT[`digits:${b.side}:${b.digit}`] || 1.5,
-      z: b.z,
-      base: b.base,
-      win: b.win,
-      recentWin: recent,
-      setupState: pulse.setup?.state || 'wait',
-      regime: pulse.regime || 'normal',
-      reason: `${b.label} hit ${(b.win * 100).toFixed(1)}% (${(recent * 100).toFixed(1)}% recent) vs ${(b.base * 100).toFixed(0)}% base.`,
-      price,
-    });
-  }
+  const allowed = side === 'touch'
+    ? confirmed
+      && quality >= 60
+      && (pulse.regime === 'normal' || pulse.regime === 'expansion')
+      && (pulse.regime !== 'expansion' || quality >= 70)
+      && t.confidence >= 74
+      && pulse.confidence >= 78
+    : (pulse.regime === 'compression' || pulse.setup?.state === 'late')
+      && t.confidence >= 74
+      && pulse.confidence >= 78;
+  if (!allowed) return [];
 
-  if (pulse.touch?.ok && gradeOK) {
-    const t = pulse.touch;
-    const direction = t.direction === 'above' ? 'above' : 'below';
-    const touchPlan = t.side === 'touch'
-      ? confirmed && quality >= 60 && pulse.regime === 'normal' && t.confidence >= 74 && pulse.confidence >= 78
-      : (pulse.regime === 'compression' || pulse.setup?.state === 'late')
-        && t.confidence >= 74 && pulse.confidence >= 78 && t.pct >= 0.75;
-    const barrier = barrierFromPercent(price, direction, t.pct, barrierDecimals(symbol));
-    if (touchPlan && isNum(barrier)) {
-      out.push({
-        family: 'touch',
-        key: `touch:${t.side}:${direction}`,
-        symbol,
-        label: `${t.side === 'touch' ? 'TOUCH' : 'NO TOUCH'} ${direction.toUpperCase()}`,
-        side: t.side,
-        direction,
-        strategy: t.side === 'touch' ? 'A+ STRUCTURE TOUCH' : 'A+ RANGE NO-TOUCH',
-        barrier,
-        pct: t.pct,
-        duration: t.expiry?.duration || 2,
-        unit: t.expiry?.unit || 'm',
-        prob: clamp((t.confidence || 0) / 100, 0, 1),
-        confidence: t.confidence || 0,
-        payout: t.side === 'touch' ? EST_PAYOUT.touch : EST_PAYOUT.no_touch,
-        setupState: pulse.setup?.state || 'wait',
-        regime: pulse.regime || 'normal',
-        reason: t.reason,
-        price,
-      });
-    }
-  }
+  const barSeconds = Math.max(1, (Number(cadence) || 1) * DESK_TICK_SIZE);
+  const sigma = sigmaPerSecond({ atr: pulse.atr, atrPct: pulse.atrPct, price, barSeconds });
+  if (!sigma) return [];
 
-  return out.map(c => decorateCandidate(c, learning, now));
+  const floor = Math.max(
+    Number(minExpirySec) || 0,
+    Number(learning?.durationFloors?.[symbol]) || 0,
+    Number(bounds?.minSeconds) || 0,
+  );
+  const ceiling = Math.min(
+    Number(maxExpirySec) || AUTOPILOT_DEFAULTS.maxExpirySec,
+    Number(bounds?.maxSeconds) || Number.POSITIVE_INFINITY,
+  );
+  if (ceiling < floor) return [];
+
+  const payout = side === 'touch' ? EST_PAYOUT.touch : EST_PAYOUT.no_touch;
+  const plan = planTouch({
+    side,
+    price,
+    sigma,
+    regime: pulse.regime || 'normal',
+    confidence: t.confidence || 0,
+    payout,
+    minEdge,
+    minSeconds: floor,
+    maxSeconds: ceiling,
+    minPct: learning?.barrierFloors?.[symbol] || TOUCH_MIN_PCT,
+  });
+  if (!plan?.ok || !plan.chosen) return [];
+
+  const barrier = barrierFromPercent(price, direction, plan.pct, barrierDecimals(symbol));
+  if (!isNum(barrier)) return [];
+
+  const chosen = plan.chosen;
+  const confidence = Math.round(clamp(0.65 * (t.confidence || 0) + 0.35 * chosen.prob * 100, 0, 97));
+  return [decorateCandidate({
+    family: AUTOPILOT_FAMILY,
+    key: `touch:${side}:${direction}`,
+    symbol,
+    label: `${side === 'touch' ? 'TOUCH' : 'NO TOUCH'} ${direction.toUpperCase()}`,
+    side,
+    direction,
+    strategy: side === 'touch' ? 'A+ STRUCTURE TOUCH' : 'A+ RANGE NO-TOUCH',
+    barrier,
+    pct: plan.pct,
+    duration: chosen.duration,
+    unit: chosen.unit,
+    expirySeconds: chosen.seconds,
+    expiryLabel: chosen.label,
+    prob: chosen.prob,
+    rawProb: chosen.rawProb,
+    confidence,
+    payout,
+    sigma,
+    setupState: pulse.setup?.state || 'wait',
+    regime: pulse.regime || 'normal',
+    reason: plan.reason,
+    price,
+  }, learning, now)];
 }
 
 export function autopilotDecision({
@@ -397,7 +412,6 @@ export function autopilotDecision({
   learning,
   config,
   accountType = 'demo',
-  family = null,
   loggedIn = false,
   auth = false,
   openCount = 0,
@@ -419,15 +433,14 @@ export function autopilotDecision({
     return { ok: false, state: 'real-guard', reason: 'Confirm real-money trading before arming.' };
   }
   if (!feedLive) return { ok: false, state: 'feed', reason: 'Waiting for a fresh market feed.' };
-  const laneKey = normalizeFamily(family);
-  const lane = laneKey ? state.lanes[laneKey] : null;
+  const lane = state.lanes[AUTOPILOT_FAMILY];
   if (state.session.halted) return { ok: false, state: 'halted', reason: state.session.haltReason || 'Autopilot halted.' };
-  if (lane?.halted) return { ok: false, state: 'lane-halted', reason: lane.haltReason || `${FAMILY_NAMES[laneKey]} lane halted.` };
-  if (openCount >= cfg.maxOpen) return { ok: false, state: 'open', reason: `${FAMILY_NAMES[laneKey] || 'Autopilot'} waiting for ${openCount} open contract${openCount === 1 ? '' : 's'}.` };
+  if (lane?.halted) return { ok: false, state: 'lane-halted', reason: lane.haltReason || `${FAMILY_NAMES[AUTOPILOT_FAMILY]} lane halted.` };
+  if (openCount >= cfg.maxOpen) return { ok: false, state: 'open', reason: `Waiting for ${openCount} open Touch contract${openCount === 1 ? '' : 's'}.` };
   if (inFlight > 0) return { ok: false, state: 'flight', reason: 'A proposal is already in flight.' };
   if (state.session.trades >= cfg.maxTrades) return { ok: false, state: 'limit', reason: `Session trade cap reached (${state.session.trades}/${cfg.maxTrades}).` };
   if (lane && lane.trades >= laneTradeCap(cfg)) {
-    return { ok: false, state: 'lane-limit', reason: `${FAMILY_NAMES[laneKey]} lane cap reached (${lane.trades}/${laneTradeCap(cfg)}).` };
+    return { ok: false, state: 'lane-limit', reason: `Touch lane cap reached (${lane.trades}/${laneTradeCap(cfg)}).` };
   }
   const lossLimit = convert(cfg.maxSessionLoss, 'USD', currency);
   const dailyLimit = convert(cfg.maxDailyLoss, 'USD', currency);
@@ -436,10 +449,10 @@ export function autopilotDecision({
   if (state.daily.pnl <= -dailyLimit) return { ok: false, state: 'daily-limit', reason: `Daily loss limit reached (${state.daily.pnl.toFixed(2)} ${currency}).` };
   if (state.session.consecutiveLosses >= cfg.maxConsecutiveLosses) return { ok: false, state: 'streak', reason: `${state.session.consecutiveLosses} consecutive losses — cooling down.` };
   if (target > 0 && state.session.pnl >= target) return { ok: false, state: 'target', reason: `Session profit target reached (+${state.session.pnl.toFixed(2)} ${currency}).` };
-  const lastTradeAt = lane ? lane.lastTradeAt : state.session.lastTradeAt;
+  const lastTradeAt = Math.max(lane?.lastTradeAt || 0, state.session.lastTradeAt || 0);
   if (lastTradeAt && now - lastTradeAt < cfg.cooldownSec * 1000) {
     const wait = Math.ceil((cfg.cooldownSec * 1000 - (now - lastTradeAt)) / 1000);
-    return { ok: false, state: 'cooldown', reason: `${FAMILY_NAMES[laneKey] || 'Autopilot'} cooling down ${wait}s.` };
+    return { ok: false, state: 'cooldown', reason: `Touch/No Touch cooling down ${wait}s.` };
   }
 
   const threshold = clamp(Math.max(cfg.minConfidence, state.threshold), 50, 92);
@@ -447,15 +460,22 @@ export function autopilotDecision({
   for (const row of marketData) {
     if (!row || !row.symbol) continue;
     const built = candidatesForMarket({
-      symbol: row.symbol, price: row.price, pip: row.pip, pulse: row.pulse, now, learning: state,
+      symbol: row.symbol,
+      price: row.price,
+      pip: row.pip,
+      pulse: row.pulse,
+      tickSeconds: row.tickSeconds,
+      bounds: row.bounds,
+      now,
+      learning: state,
+      minEdge: cfg.minEdge,
+      minExpirySec: cfg.minExpirySec,
+      maxExpirySec: cfg.maxExpirySec,
     });
     for (const c of built) {
-      if (laneKey && c.family !== laneKey) continue;
-      if (!cfg.families.includes(c.family)) continue;
       if (c.skip) continue;
       if (c.ev < cfg.minEdge) continue;
       if ((c.confidence || 0) < threshold) continue;
-      if (c.family === 'digits' && (!(c.z >= 1.2) || !(c.win > c.base))) continue;
       candidates.push(c);
     }
   }
@@ -465,7 +485,7 @@ export function autopilotDecision({
     return {
       ok: false,
       state: 'wait',
-      reason: `No +EV setup across ${marketData.length} market${marketData.length === 1 ? '' : 's'} at ${threshold}% confidence.`,
+      reason: `No +EV Touch setup across ${marketData.length} market${marketData.length === 1 ? '' : 's'} at ${threshold}% confidence.`,
       threshold,
       scanned: marketData.length,
     };
@@ -481,8 +501,8 @@ export function autopilotDecision({
   return {
     ok: true,
     state: 'trade',
-    family: best.family,
-    reason: `${best.strategy || 'A+ SETUP'} · ${best.label} ${best.symbol} · ${(best.prob * 100).toFixed(1)}% hit · EV ${(best.ev * 100).toFixed(0)}% · score ${best.score.toFixed(1)}`,
+    family: AUTOPILOT_FAMILY,
+    reason: `${best.strategy || 'A+ SETUP'} · ${best.label} ${best.symbol} · ${best.expiryLabel} · ${(best.prob * 100).toFixed(1)}% hit · EV ${(best.ev * 100).toFixed(0)}%`,
     candidate: best,
     stake: +stake.toFixed(2),
     stakeUsd: +usdStake.toFixed(2),
@@ -519,9 +539,9 @@ function bumpStat(map, key, { won, profit, now }) {
 
 export function mistakeReason(trade, cfg) {
   if (trade.setupState === 'late') return 'late entry';
-  if (trade.family === 'digits' && !(trade.z >= 2)) return 'digit noise';
-  if (trade.regime === 'expansion' && trade.family !== 'touch') return 'expansion whipsaw';
-  if (trade.family === 'touch' && (trade.confidence || 0) < 72) return 'thin touch edge';
+  if ((trade.expirySeconds || 0) > 0 && trade.expirySeconds < 60) return 'short expiry';
+  if (trade.regime === 'expansion') return 'expansion whipsaw';
+  if ((trade.confidence || 0) < 72) return 'thin touch edge';
   if ((trade.confidence || 0) < cfg.minConfidence + 5) return 'thin confidence';
   if ((trade.ev || 0) < cfg.minEdge + 0.02) return 'thin EV';
   return 'model miss';
@@ -535,8 +555,8 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
   const currency = trade.currency || 'USD';
   const won = !!trade.won;
   const profit = num(trade.profit, 0);
-  const family = normalizeFamily(trade.family) || normalizeFamily(String(trade.strategyKey || trade.key || '').split(':')[0]) || 'digits';
-  const key = trade.strategyKey || trade.key || `${family}:unknown`;
+  const family = AUTOPILOT_FAMILY;
+  const key = trade.strategyKey || trade.key || `touch:${trade.side || 'touch'}:unknown`;
   const symbol = trade.symbol || 'unknown';
 
   next.session.trades = Math.max(next.session.trades, 0);
@@ -555,7 +575,7 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
   lane.lastTradeAt = now;
   if (lane.consecutiveLosses >= cfg.maxConsecutiveLosses) {
     lane.halted = true;
-    lane.haltReason = `${FAMILY_NAMES[family]} lane stopped after ${lane.consecutiveLosses} losses.`;
+    lane.haltReason = `Touch lane stopped after ${lane.consecutiveLosses} losses.`;
   }
 
   next.totals.trades += 1;
@@ -570,11 +590,21 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
   next.daily.losses += won ? 0 : 1;
   next.daily.pnl += profit;
 
-  if (FAMILIES.includes(family)) {
-    next.weights[family] = clamp(next.weights[family] + (won ? 0.03 : -0.05), 0.25, 1.6);
-  }
+  next.weights[family] = clamp(next.weights[family] + (won ? 0.03 : -0.05), 0.25, 1.6);
   bumpStat(next.strategies, key, { won, profit, now });
   bumpStat(next.markets, symbol, { won, profit, now });
+
+  // Fast expiries are cheap to test but noisy. Two losses on a symbol move it
+  // to the minute rungs; the venue can also raise the floor after a rejection.
+  const bucket = (trade.expirySeconds || 0) > 0 && trade.expirySeconds < 60 ? 'seconds' : 'minutes';
+  const duration = next.durations[bucket];
+  duration.trades += 1;
+  duration.wins += won ? 1 : 0;
+  duration.losses += won ? 0 : 1;
+  duration.pnl += profit;
+  if (!won && bucket === 'seconds' && duration.losses >= 2 && trade.symbol) {
+    next.durationFloors[symbol] = Math.max(next.durationFloors[symbol] || 0, 60);
+  }
 
   next.threshold = clamp(next.threshold + (won ? -0.5 : 1.5), 55, 86);
   next.stakeFactor = clamp(next.stakeFactor * (won ? 1.08 : 0.7), 0.35, 1.5);
@@ -589,9 +619,11 @@ export function applyTradeResult(learning, trade, config, now = Date.now()) {
       key,
       symbol,
       family,
+      side: trade.side ?? null,
+      expiry: trade.expiryLabel ?? (trade.expirySeconds ? formatSeconds(trade.expirySeconds) : null),
       confidence: trade.confidence ?? null,
       ev: trade.ev ?? null,
-      z: trade.z ?? null,
+      pct: trade.pct ?? null,
       regime: trade.regime ?? null,
       setupState: trade.setupState ?? null,
       profit,
@@ -637,8 +669,8 @@ export function saveAutopilot(config, learning) {
 
 // ── Controller ────────────────────────────────────────────────────────────
 // The React hook owns one of these. It reads the terminal, scans all twelve
-// markets, places at most one contract at a time and folds settlements back
-// into the learning state.
+// markets, places at most one Touch contract at a time and folds settlements
+// back into the learning state.
 export class Autopilot {
   constructor({ terminal, now = () => Date.now() } = {}) {
     this.terminal = terminal || null;
@@ -652,6 +684,8 @@ export class Autopilot {
     this._lastScan = 0;
     this._seenReports = new Set();
     this._pending = {};
+    this._placing = null;
+    this._rejectSeq = 0;
     this._accountType = 'demo';
     this._currency = 'USD';
     this._balance = 0;
@@ -660,6 +694,7 @@ export class Autopilot {
     this._lastDecision = null;
     this._onTickBound = () => this._tick();
     this._onStateBound = () => this._state();
+    this._onRejectBound = payload => this._onProposalError(payload);
   }
 
   on(evt, fn) { (this._listeners[evt] = this._listeners[evt] || []).push(fn); return this; }
@@ -677,6 +712,7 @@ export class Autopilot {
     this._attached = true;
     this.terminal.on?.('tick', this._onTickBound);
     this.terminal.on?.('state', this._onStateBound);
+    this.terminal.on?.('proposal-error', this._onRejectBound);
     this._seenReports = new Set((this.terminal.reports || [])
       .filter(r => r.source === 'autopilot')
       .map(r => r.id));
@@ -688,6 +724,7 @@ export class Autopilot {
     this._attached = false;
     this.terminal.off?.('tick', this._onTickBound);
     this.terminal.off?.('state', this._onStateBound);
+    this.terminal.off?.('proposal-error', this._onRejectBound);
   }
 
   setAccount(accountType = 'demo', currency = 'USD', balance = 0, loggedIn = false) {
@@ -720,9 +757,10 @@ export class Autopilot {
     this.learning.session.halted = false;
     this.learning.lanes = emptyLanes();
     this._pending = {};
+    this._placing = null;
     this._status = {
       state: 'armed',
-      reason: `Scanning ${DIGIT_MARKETS.length} markets for A+ setups${this._accountType === 'real' ? ' · REAL' : ' · demo'}.`,
+      reason: `Scanning ${DIGIT_MARKETS.length} markets for A+ Touch setups${this._accountType === 'real' ? ' · REAL' : ' · demo'}.`,
     };
     this._lastScan = 0;
     this.save();
@@ -747,6 +785,7 @@ export class Autopilot {
       .filter(r => r.source === 'autopilot')
       .map(r => r.id));
     this._pending = {};
+    this._placing = null;
     this._status = this.config.enabled
       ? { state: 'armed', reason: 'Learning reset — scanning again.' }
       : { state: 'off', reason: 'Autopilot is off.' };
@@ -775,23 +814,19 @@ export class Autopilot {
       accountType: this._accountType,
       currency: this._currency,
       balance: this._balance,
-      pending: Object.values(this._pending)[0] || null,
+      pending: this._pending.touch || null,
       pendings: { ...this._pending },
-      openByFamily: this._openByFamily(),
+      openByFamily: { touch: this._openTouch() },
       threshold: clamp(Math.max(cfg.minConfidence, this.learning.threshold), 50, 92),
     };
   }
 
   save() { saveAutopilot(this.config, this.learning); }
 
-  _openByFamily() {
-    const out = { risefall: 0, digits: 0, touch: 0 };
-    for (const p of this.terminal?.positions || []) {
-      if (p.source !== 'autopilot') continue;
-      const f = normalizeFamily(p.kind);
-      if (f) out[f] += 1;
-    }
-    return out;
+  _openTouch() {
+    return (this.terminal?.positions || [])
+      .filter(p => p.source === 'autopilot' && normalizeFamily(p.kind) === AUTOPILOT_FAMILY)
+      .length;
   }
 
   _state() {
@@ -834,106 +869,166 @@ export class Autopilot {
           const pip = decimalsFor(sym);
           const pulse = computePulse({ candles: bars, prices: tape.prices, pip });
           if (!pulse.ok) continue;
-          const stats = digitStats(tape.prices, pip, 300);
           marketData.push({
             symbol: sym,
             price: this.terminal.store.lastPrice(sym),
             pip,
             pulse,
-            stats,
+            tickSeconds: tickSeconds(sym),
+            bounds: this.terminal.touchBounds?.(sym) || null,
           });
         } catch (e) { /* one bad market must not stop the scan */ }
       }
 
-      const openByFamily = this._openByFamily();
+      const openCount = this._openTouch();
       const proposalsInFlight = s.proposalsInFlight ?? (s.inFlight ? 1 : 0);
-      const families = FAMILIES.filter(f => this.config.families.includes(f));
-      let last = null;
-      let placed = null;
-
-      for (const family of families) {
-        const pending = this._pending[family];
-        if (pending) {
-          if (now - pending.at < 10 * 60e3) {
-            last = { state: 'open', family, reason: `${FAMILY_NAMES[family]} waiting for ${pending.label} ${pending.symbol}.` };
-            continue;
-          }
-          delete this._pending[family];
+      const pending = this._pending.touch;
+      if (pending) {
+        const ttl = Math.max(10 * 60e3, ((pending.expirySeconds || 0) + 120) * 1000);
+        if (now - pending.at < ttl) {
+          this._status = { state: 'open', reason: `Waiting for ${pending.label} ${pending.symbol} (${pending.expiryLabel || 'touch'}).` };
+          this.emit('state', this.snapshot());
+          return;
         }
-        const decision = autopilotDecision({
-          marketData,
-          learning: this.learning,
-          config: this.config,
-          accountType: this._accountType,
-          family,
-          loggedIn: !!s.loggedIn,
-          auth: !!s.auth,
-          openCount: openByFamily[family] || 0,
-          inFlight: proposalsInFlight,
-          balance: s.balance || 0,
-          feedLive: !!health.connected && (health.age == null || health.age < 5000),
-          currency: s.currency || 'USD',
-          now,
-        });
-        this._lastDecision = { at: now, ...decision };
-        this._recordDecision(now, decision);
-        if (!decision.ok) { last = decision; continue; }
-
-        const c = decision.candidate;
-        const common = {
-          symbol: c.symbol,
-          stake: decision.stake,
-          source: 'autopilot',
-          strategyKey: c.key,
-          confidence: c.confidence,
-          payout: c.payout,
-        };
-        let ok = false;
-        if (c.family === 'risefall') {
-          ok = this.terminal.placeRiseFall({ side: c.side, ticks: c.ticks || this.config.ticks, ...common });
-        } else if (c.family === 'digits') {
-          ok = this.terminal.placeDigit({ side: c.side, digit: c.digit, ...common });
-        } else if (c.family === 'touch') {
-          ok = this.terminal.placeTouch({
-            side: c.side, barrier: c.barrier, duration: c.duration || this.config.touchDuration,
-            unit: c.unit || 'm', ...common,
-          });
-        }
-        if (!ok) {
-          this.learning.session.lastTradeAt = now;
-          this.learning.lanes[family].lastTradeAt = now;
-          last = { state: 'rejected', family, reason: `Venue did not accept ${c.label} on ${c.symbol}.` };
-          continue;
-        }
-
-        this._pending[family] = { ...c, stake: decision.stake, at: now };
-        this.learning.session.trades += 1;
-        this.learning.session.lastTradeAt = now;
-        this.learning.lanes[family].trades += 1;
-        this.learning.lanes[family].lastTradeAt = now;
-        this.learning.lastTradeAt = now;
-        placed = { family, candidate: c, stake: decision.stake };
-        last = {
-          state: 'trade',
-          family,
-          reason: `Placed ${c.label} on ${c.symbol} · ${(c.prob * 100).toFixed(1)}% hit · EV ${(c.ev * 100).toFixed(0)}% · ${decision.stake.toFixed(2)} ${s.currency || 'USD'}`,
-        };
-        // The trading socket serializes proposals; one lane fills per scan.
-        break;
+        delete this._pending.touch;
       }
 
-      if (!last) last = { state: 'wait', reason: 'No contract lane is enabled.' };
-      this._status = { state: last.state, reason: last.reason };
-      if (placed) {
-        const c = placed.candidate;
-        this.terminal?.log?.(`[AI] ${c.label} ${c.symbol} · ${placed.stake.toFixed(2)} ${s.currency || 'USD'} · ${(c.prob * 100).toFixed(1)}% · EV ${(c.ev * 100).toFixed(0)}%`, 's');
-        this.terminal?.toast?.(`Autopilot: ${c.label} ${c.symbol}`, 'info');
+      const decision = autopilotDecision({
+        marketData,
+        learning: this.learning,
+        config: this.config,
+        accountType: this._accountType,
+        loggedIn: !!s.loggedIn,
+        auth: !!s.auth,
+        openCount,
+        inFlight: proposalsInFlight,
+        balance: s.balance || 0,
+        feedLive: !!health.connected && (health.age == null || health.age < 5000),
+        currency: s.currency || 'USD',
+        now,
+      });
+      this._lastDecision = { at: now, ...decision };
+      this._recordDecision(now, decision);
+      if (!decision.ok) {
+        this._status = { state: decision.state, reason: decision.reason };
+        this.save();
+        this.emit('state', this.snapshot());
+        return;
       }
+
+      const c = decision.candidate;
+      const rejectSeq = this._rejectSeq;
+      this._placing = { ...c, stake: decision.stake };
+      const ok = this.terminal.placeTouch({
+        side: c.side,
+        barrier: c.barrier,
+        duration: c.duration,
+        unit: c.unit,
+        symbol: c.symbol,
+        stake: decision.stake,
+        source: 'autopilot',
+        strategyKey: c.key,
+        confidence: c.confidence,
+        payout: c.payout,
+        prob: c.prob,
+        minEdge: decision.config?.minEdge ?? this.config.minEdge,
+      });
+      this._placing = null;
+
+      if (!ok) {
+        this._status = { state: 'rejected', reason: `Venue did not accept ${c.label} on ${c.symbol}.` };
+        this.save();
+        this.emit('state', this.snapshot());
+        return;
+      }
+      if (this._rejectSeq !== rejectSeq) {
+        // The proposal was rejected synchronously; `_onProposalError` already
+        // cleared the state and cooled the strategy.
+        this.save();
+        this.emit('state', this.snapshot());
+        return;
+      }
+
+      this._pending.touch = { ...c, stake: decision.stake, at: now };
+      this.learning.session.trades += 1;
+      this.learning.session.lastTradeAt = now;
+      this.learning.lanes.touch.trades += 1;
+      this.learning.lanes.touch.lastTradeAt = now;
+      this.learning.lastTradeAt = now;
+      this._status = {
+        state: 'trade',
+        reason: `Placed ${c.label} on ${c.symbol} · ${c.expiryLabel} · ${(c.prob * 100).toFixed(1)}% hit · EV ${(c.ev * 100).toFixed(0)}% · ${decision.stake.toFixed(2)} ${s.currency || 'USD'}`,
+      };
+      this.terminal?.log?.(`[AI] ${c.label} ${c.symbol} · ${c.expiryLabel} · ${decision.stake.toFixed(2)} ${s.currency || 'USD'} · ${(c.prob * 100).toFixed(1)}% · EV ${(c.ev * 100).toFixed(0)}%`, 's');
+      this.terminal?.toast?.(`Autopilot: ${c.label} ${c.symbol} ${c.expiryLabel}`, 'info');
       this.save();
       this.emit('state', this.snapshot());
     } finally {
       this._busy = false;
     }
+  }
+
+  // A rejected proposal never became a contract, so the trade counters are
+  // rolled back. Duration rejections raise that symbol's expiry floor so the
+  // next scan moves to the next rung of the ladder.
+  _onProposalError({ error, order } = {}) {
+    if (!this.config.enabled || order?.source !== 'autopilot') return;
+    const now = this.now();
+    const pending = this._pending.touch;
+    const target = pending || this._placing;
+    if (pending) {
+      this.learning.session.trades = Math.max(0, this.learning.session.trades - 1);
+      this.learning.lanes.touch.trades = Math.max(0, this.learning.lanes.touch.trades - 1);
+      delete this._pending.touch;
+    }
+    const message = error?.message || 'Proposal rejected';
+    const thinQuote = /^Quote EV/i.test(message);
+    const barrierReject = /barrier/i.test(message);
+    if (target) {
+      if (/duration|expir/i.test(message) && target.expirySeconds) {
+        const next = nextExpiryRung(target.expirySeconds);
+        if (next) {
+          const floor = Math.max(
+            this.learning.durationFloors[target.symbol] || 0,
+            expirySeconds(next),
+          );
+          this.learning.durationFloors[target.symbol] = floor;
+        }
+      }
+      if (barrierReject && target.symbol && target.pct) {
+        this.learning.barrierFloors = this.learning.barrierFloors || {};
+        this.learning.barrierFloors[target.symbol] = Math.min(
+          TOUCH_MAX_PCT,
+          Math.max(
+            target.pct * 1.5,
+            (this.learning.barrierFloors[target.symbol] || 0) + 0.02,
+          ),
+        );
+      }
+      if (target.symbol) {
+        const prev = this.learning.markets[target.symbol] || { weight: 1 };
+        this.learning.markets[target.symbol] = {
+          ...prev,
+          ...(thinQuote || barrierReject ? { cooldownUntil: now + 60e3 } : {}),
+        };
+      }
+      if (target.key && !thinQuote && !barrierReject) {
+        const prev = this.learning.strategies[target.key] || { weight: 1 };
+        this.learning.strategies[target.key] = {
+          ...prev,
+          weight: clamp(num(prev.weight, 1) - 0.03, 0.25, 1.6),
+          cooldownUntil: now + 120e3,
+        };
+      }
+    }
+    this._rejectSeq += 1;
+    this._status = {
+      state: 'rejected',
+      reason: `${message}${target ? ` — ${target.label || 'TOUCH'} ${target.symbol} skipped` : ''}.`,
+    };
+    this.terminal?.log?.(`[AI] Rejected: ${message}`, 'w');
+    this.save();
+    this.emit('state', this.snapshot());
   }
 
   _recordDecision(now, decision) {
@@ -946,6 +1041,8 @@ export class Autopilot {
       key: c?.key || null,
       symbol: c?.symbol || null,
       label: c?.label || null,
+      expiry: c?.expiryLabel || null,
+      pct: c?.pct ?? null,
       prob: c?.prob ?? null,
       ev: c?.ev ?? null,
       confidence: c?.confidence ?? null,
@@ -966,24 +1063,25 @@ export class Autopilot {
       if (this._seenReports.size > 300) {
         this._seenReports = new Set([...this._seenReports].slice(-150));
       }
-      const family = normalizeFamily(r.strategyKey?.split(':')[0]) || normalizeFamily(r.family);
-      const pending = family
-        ? this._pending[family]
-        : Object.values(this._pending).find(p => !r.strategyKey || p.key === r.strategyKey) || null;
+      const pending = this._pending.touch;
+      const expiry = r.duration
+        ? { duration: r.duration, unit: r.unit }
+        : (pending?.expirySeconds ? { duration: pending.duration, unit: pending.unit } : null);
       const trade = {
         ...(pending || {}),
         ...r,
         key: r.strategyKey || pending?.key,
-        family: family || pending?.family,
+        family: AUTOPILOT_FAMILY,
         strategyKey: r.strategyKey || pending?.key,
+        expirySeconds: expiry ? expirySeconds(expiry) : pending?.expirySeconds,
+        expiryLabel: expiry ? expiryLabel(expiry) : pending?.expiryLabel,
         accountType: this._accountType,
         currency: r.currency || this._currency,
       };
       const { learning, mistake } = applyTradeResult(this.learning, trade, this.config, this.now());
       this.learning = learning;
-      if (family) delete this._pending[family];
-      else if (pending) delete this._pending[pending.family];
-      const lane = family ? this.learning.lanes[family] : null;
+      delete this._pending.touch;
+      const lane = this.learning.lanes.touch;
       this._status = this.learning.session.halted
         ? { state: 'halted', reason: this.learning.session.haltReason }
         : lane?.halted

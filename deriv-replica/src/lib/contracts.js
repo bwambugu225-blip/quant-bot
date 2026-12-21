@@ -23,6 +23,10 @@ export const TOUCH_UNITS = [
   { id: 'd', label: 'Days' },
 ];
 
+// Seconds are valid for short-expiry Touch contracts; the autopilot uses them
+// when the volatility model says the barrier can be reached quickly.
+export const TOUCH_UNIT_IDS = ['s', 'm', 'h', 'd'];
+
 export const TRADE_MODES = [
   { id: 'touch', label: 'Touch / No Touch' },
   { id: 'multiplier', label: 'Multipliers' },
@@ -202,7 +206,7 @@ export function buildTouchProposal({ side, barrier, stake, duration, unit, symbo
     basis: 'stake',
     currency,
     duration: Math.max(1, Math.round(+duration || 5)),
-    duration_unit: unit || 'm',
+    duration_unit: TOUCH_UNIT_IDS.includes(unit) ? unit : 'm',
     barrier: String(barrier),
   };
 }
