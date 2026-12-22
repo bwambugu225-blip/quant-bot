@@ -24,6 +24,8 @@ export default function TopBar({
   indicatorCount,
   onOpenIndicators,
   onOpenAi,
+  onOpenPro,
+  proArmed,
   onOpenRail,
   onOpenBroker,
   onOpenPine,
@@ -93,6 +95,11 @@ export default function TopBar({
         <button type="button" className="btn btn--ai" onClick={onOpenAi} title="AI drawing tools">
           <Icon name="sparkles" size={16} />
           <span className="btn__label">AI</span>
+        </button>
+        <button type="button" className={`btn btn--pro ${proArmed ? 'is-armed' : ''}`} onClick={onOpenPro} title="APEX Pro insights and autotrading">
+          <Icon name="target" size={16} />
+          <span className="btn__label">Pro</span>
+          {proArmed ? <span className="pro-led" /> : null}
         </button>
         <button type="button" className="btn btn--soft btn--rail" onClick={onOpenRail} title="Market analysis">
           <Icon name="chart" size={16} />

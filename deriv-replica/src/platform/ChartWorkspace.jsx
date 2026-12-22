@@ -15,10 +15,12 @@ import AiToolsModal from './components/AiToolsModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import BrokerModal from './components/BrokerModal.jsx';
 import PineModal from './components/PineModal.jsx';
+import ProModal from './components/ProModal.jsx';
 import Modal from './components/Modal.jsx';
 import Toast from './components/Toast.jsx';
 import { useBroker } from './broker/useBroker.js';
 import { usePineAutomation } from './pine/usePineAutomation.js';
+import { useProAutotrader } from './pro/useProAutotrader.js';
 
 export default function ChartWorkspace() {
   const d = useMarketData();
@@ -31,11 +33,22 @@ export default function ChartWorkspace() {
     lastPrice: d.lastPrice,
     analysis: d.analysis,
   });
+  const pro = useProAutotrader(broker.broker, {
+    candles: d.bars,
+    symbol: d.symbol,
+    timeframeId: d.timeframeId,
+    decimals: d.decimals,
+    lastPrice: d.lastPrice,
+    analysis: d.analysis,
+    multi: d.multi,
+    symbolInfo: d.symbolInfo,
+  });
   const [symbolsOpen, setSymbolsOpen] = React.useState(false);
   const [indicatorsOpen, setIndicatorsOpen] = React.useState(false);
   const [aiOpen, setAiOpen] = React.useState(false);
   const [brokerOpen, setBrokerOpen] = React.useState(false);
   const [pineOpen, setPineOpen] = React.useState(false);
+  const [proOpen, setProOpen] = React.useState(false);
   const [railOpen, setRailOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
@@ -149,6 +162,8 @@ export default function ChartWorkspace() {
         indicatorCount={indicatorCount}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onOpenAi={() => setAiOpen(true)}
+        onOpenPro={() => setProOpen(true)}
+        proArmed={pro.armed}
         onOpenRail={() => setRailOpen(true)}
         onOpenBroker={() => setBrokerOpen(true)}
         onOpenPine={() => setPineOpen(true)}
@@ -309,6 +324,18 @@ export default function ChartWorkspace() {
         analysis={d.analysis}
         broker={broker}
         automation={automation}
+      />
+      <ProModal
+        open={proOpen}
+        onClose={() => setProOpen(false)}
+        broker={broker}
+        symbolInfo={d.symbolInfo}
+        lastPrice={d.lastPrice}
+        decimals={d.decimals}
+        timeframeId={d.timeframeId}
+        analysis={d.analysis}
+        multi={d.multi}
+        pro={pro}
       />
       <Modal open={railOpen} onClose={() => setRailOpen(false)} title="Market analysis" subtitle="Confluence, levels, patterns and multi-timeframe reads." size="md">
         <div className="rail-modal">
