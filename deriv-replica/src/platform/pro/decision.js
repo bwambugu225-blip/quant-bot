@@ -6,7 +6,7 @@
 // never calls a language model and never claims certainty.
 
 import { barrierFromPercent } from '../../lib/contracts.js';
-import { planTouch, sigmaPerSecond } from '../../lib/touch.js';
+import { planTouch, sigmaPerSecond, TOUCH_MIN_SECONDS, TOUCH_MAX_SECONDS } from '../../lib/touch.js';
 import { tfSeconds } from '../periods.js';
 
 const REGIME = { Expanding: 'expansion', Compressed: 'compression', Normal: 'normal' };
@@ -95,30 +95,62 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
   if (factorConflict) bias = 'neutral';
   else if (tDir === 'up' && mDir === 'up') bias = 'bullish';
   else if (tDir === 'down' && mDir === 'down') bias = 'bearish';
-  if (sDir !== 'flat' && bias !== 'neutral' && sDir !== bias) bias = 'neutral';
+  // Compare directional tones (`up`/`down`), not `'up'` vs `'bullish'`.
+  const biasDir = bias === 'bullish' ? 'up' : bias === 'bearish' ? 'down' : 'flat';
+  if (sDir !== 'flat' && biasDir !== 'flat' && sDir !== biasDir) bias = 'neutral';
   if (bias === 'neutral' && agg && agg.bias !== 'neutral' && alignment >= 70 && !factorConflict) bias = agg.bias;
   const conflict = !!(agg && agg.bias !== 'neutral' && bias !== 'neutral' && agg.bias !== bias && alignment >= 55);
+  const adx = num(c.adx) ?? num(snap.adx?.adx);
+  const exhaustion = c.exhaustion || null;
+  const divergences = analysis.divergences || [];
+  const freshPatterns = patterns.filter(p => p.ageBars == null || p.ageBars <= 3);
+  const alignedFreshPattern = freshPatterns.find(p => p.direction === bias && p.direction !== 'neutral') || null;
+  const opposingDiv = divergences.find(d => d.kind && bias !== 'neutral' && d.kind !== bias && (d.ageBars == null || d.ageBars <= 12)) || null;
+  const alignedDiv = divergences.find(d => d.kind === bias && (d.ageBars == null || d.ageBars <= 12)) || null;
+  const pa = analysis.pa || {};
+  const micro = pa.micro || null;
+  const dr = micro?.dealingRange || pa.dealingRange || null;
+  const ob = micro?.orderBlock || pa.orderBlock || null;
+  const fvg = micro?.fvg || pa.fvg || null;
+  const liq = micro?.liquidityPools || pa.liquidityPools || null;
+  const candleMicro = micro?.candle || null;
+
   let confidence = 38 + Math.abs(score - 50) * 0.75;
   confidence += Math.max(0, alignment - 50) * 0.35;
   if (tDir !== 'flat' && tDir === mDir) confidence += 7;
-  if (sDir !== 'flat' && sDir === tDir) confidence += 5;
-  if (factorConflict) confidence -= 8;
+  if (sDir !== 'flat' && sDir === tDir) confidence += 6;
+  if (factorConflict) confidence -= 10;
+  if (adx != null && adx >= 26) confidence += 5;
+  else if (adx != null && adx < 16) confidence -= 6;
   if (c.volatility?.label === 'Normal') confidence += 2;
   if (c.volatility?.label === 'Expanding') confidence += 1;
   if (c.volatility?.label === 'Compressed') confidence -= 3;
-  if (patterns.length) confidence += Math.min(4, patterns.length * 2);
-  if (analysis.pa?.state === 'wait') confidence -= 6;
-  else if (analysis.pa?.state === 'armed') confidence -= 2;
+  if (alignedFreshPattern) confidence += 4;
+  else if (freshPatterns.length) confidence += 1;
+  if (alignedDiv) confidence += 3;
+  if (opposingDiv) confidence -= 6;
+  if (pa.state === 'wait') confidence -= 6;
+  else if (pa.state === 'armed') confidence -= 2;
+  else if (pa.state === 'confirmed') confidence += 3;
+  if (micro?.alignment === 'aligned' && bias !== 'neutral') confidence += 4;
+  else if (micro?.alignment === 'counter') confidence -= 6;
+  if (micro?.inOb || micro?.inFvg) confidence += 3;
+  if (dr?.biasFit === 'favorable') confidence += 3;
+  else if (dr?.biasFit === 'extended') confidence -= 5;
+  if (liq?.recentSweep && ((liq.recentSweep.kind === 'bull_sweep' && bias === 'bullish') || (liq.recentSweep.kind === 'bear_sweep' && bias === 'bearish'))) confidence += 3;
+  if (candleMicro?.orderflow && ((candleMicro.orderflow === 'bullish' && bias === 'bullish') || (candleMicro.orderflow === 'bearish' && bias === 'bearish'))) confidence += 2;
+  if (pa.wickBreak && !pa.bos) confidence -= 3;
   if (conflict) confidence -= 12;
   if (!agg) confidence -= 4;
-  confidence = Math.round(clamp(confidence, 0, 99));
+  confidence = Math.round(clamp(confidence, 0, 96));
 
+  const macdDecimals = Math.min(6, Math.max(2, decimals + 1));
   const insights = [
     {
       id: 'trend',
       title: 'Trend',
       value: c.trend?.label || 'Mixed',
-      detail: `EMA 20 ${num(snap.ema20) != null ? snap.ema20.toFixed(decimals) : '—'} · EMA 50 ${num(snap.ema50) != null ? snap.ema50.toFixed(decimals) : '—'}`,
+      detail: `EMA 20 ${num(snap.ema20) != null ? snap.ema20.toFixed(decimals) : '—'} · EMA 50 ${num(snap.ema50) != null ? snap.ema50.toFixed(decimals) : '—'}${adx != null ? ` · ADX ${adx.toFixed(0)}` : ''}`,
       tone: tDir,
       weight: Math.abs(t),
     },
@@ -126,7 +158,7 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
       id: 'momentum',
       title: 'Momentum',
       value: c.momentum?.label || 'Neutral',
-      detail: `RSI ${num(snap.rsi) != null ? snap.rsi.toFixed(1) : '—'} · MACD hist ${num(snap.macd?.hist) != null ? snap.macd.hist.toFixed(2) : '—'}`,
+      detail: `RSI ${num(snap.rsi) != null ? snap.rsi.toFixed(1) : '—'} · MACD hist ${num(snap.macd?.hist) != null ? snap.macd.hist.toFixed(macdDecimals) : '—'}`,
       tone: mDir,
       weight: Math.abs(m),
     },
@@ -187,17 +219,44 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
     });
   }
 
+  if (micro) {
+    const microParts = [
+      `swing ${micro.swingStructure || '—'} / int ${micro.internalStructure || '—'}`,
+      dr ? `${dr.zone} ${dr.positionPct}%` : null,
+      ob ? `${ob.kind} OB${micro.inOb ? ' (tap)' : ''}` : null,
+      fvg ? `${fvg.kind} FVG ${Math.round((fvg.fillPct || 0) * 100)}% fill` : null,
+      liq?.recentSweep ? liq.recentSweep.kind.replace('_', ' ') : liq?.nearestPool ? `${liq.nearestPool.label} ${liq.nearestPool.level.toFixed(decimals)}` : null,
+      candleMicro ? `orderflow ${candleMicro.orderflow}` : null,
+    ].filter(Boolean);
+    insights.push({
+      id: 'micro',
+      title: 'Microstructure',
+      value: micro.alignment || 'ranging',
+      detail: microParts.join(' · '),
+      tone: micro.alignment === 'aligned' ? (micro.swingStructure === 'up' ? 'up' : micro.swingStructure === 'down' ? 'down' : 'flat') : micro.alignment === 'counter' ? 'warn' : 'flat',
+      weight: micro.alignment === 'aligned' ? 0.85 : 0.4,
+    });
+  }
+
   const warnings = [];
   if (factorConflict) warnings.push('Trend and momentum disagree. Pro prefers to wait for a cleaner alignment.');
   if (conflict) warnings.push('Confluence and multi-timeframe bias disagree. Reduce size or wait for alignment.');
   if (agg && alignment < 50) warnings.push('Timeframes are split; the read is not broadly confirmed.');
+  if (micro?.alignment === 'counter') warnings.push(`Internal micro structure (${micro.internalStructure}) opposes swing structure (${micro.swingStructure}).`);
+  if (dr?.biasFit === 'extended') warnings.push(`Price sits in extreme ${dr.zone} (${dr.positionPct}% of dealing range) for a ${bias} entry.`);
+  if (pa.wickBreak && !pa.bos) warnings.push(`Recent wick poke ${pa.wickBreak.dir === 'up' ? 'above high' : 'below low'} failed to close beyond structure (possible liquidity grab).`);
+  if (adx != null && adx < 18) warnings.push(`ADX ${adx.toFixed(0)} indicates a weak/choppy trend.`);
+  if (exhaustion === 'overbought' && bias === 'bullish') warnings.push('RSI is overbought — upside touch entries face pullback risk.');
+  if (exhaustion === 'oversold' && bias === 'bearish') warnings.push('RSI is oversold — downside touch entries face bounce risk.');
+  if (opposingDiv) warnings.push(`Recent ${opposingDiv.indicator} ${opposingDiv.kind} divergence opposes the bias.`);
   if (c.volatility?.label === 'Compressed') warnings.push('Volatility is compressed. A Touch contract needs a fast move before expiry.');
-  if (!patterns.length) warnings.push('No recent candlestick or breakout pattern is confirming the direction.');
+  if (!freshPatterns.length) warnings.push('No recent candlestick or breakout pattern (last 3 bars) is confirming direction.');
   if (Math.abs(score - 50) < 5) warnings.push('Confluence is close to neutral; there is no strong directional edge.');
-  if (analysis.pa?.state !== 'confirmed') warnings.push('Market structure is not confirmed yet.');
+  if (pa.state !== 'confirmed') warnings.push('Market structure is not confirmed yet.');
 
   const narrative = `${bias === 'neutral' ? 'Mixed' : bias} ${confidenceGrade(confidence)} read at ${score}/100. ` +
-    `${c.trend?.label || 'Mixed'} trend, ${c.momentum?.label || 'neutral'} momentum and ${c.structure?.label || 'range'} structure. ` +
+    `${c.trend?.label || 'Mixed'} trend${adx != null ? ` (ADX ${adx.toFixed(0)})` : ''}, ${c.momentum?.label || 'neutral'} momentum and ${c.structure?.label || 'range'} structure` +
+    (micro ? ` (${micro.alignment}, ${dr ? `${dr.zone} ${dr.positionPct}%` : pa.phase || 'range'})` : '') + '. ' +
     (agg ? `${alignment}% of the scanned timeframes agree.` : scanOnly ? `All-market scan uses the ${timeframeId} chart timeframe.` : 'The multi-timeframe scan is still loading.');
 
   return {
@@ -208,11 +267,29 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
     score,
     regime: regimeFromLabel(c.volatility?.label),
     atrPct,
+    adx,
+    exhaustion,
     insights,
     warnings,
     narrative,
     conflict,
     scanOnly,
+    micro,
+    quality: {
+      alignment: tDir !== 'flat' && tDir === mDir && sDir === tDir ? 'aligned' : factorConflict ? 'conflicted' : 'partial',
+      structure: pa.state || 'wait',
+      mtfStructure: micro?.alignment || 'ranging',
+      dealingZone: dr ? `${dr.zone} (${dr.positionPct}%)` : '—',
+      orderBlock: ob ? `${ob.kind}${micro?.inOb ? ' (tap)' : ''}` : 'none',
+      fvgStatus: fvg ? `${fvg.kind} (${Math.round((fvg.fillPct || 0) * 100)}% fill)` : 'none',
+      liquidity: liq?.recentSweep ? liq.recentSweep.kind.replace('_', ' ') : liq?.nearestPool ? `${liq.nearestPool.label}` : 'none',
+      displacement: candleMicro ? `${candleMicro.displacementAtr} ATR (${candleMicro.orderflow})` : '—',
+      trendStrength: c.trendStrength || 'Unknown',
+      volatility: c.volatility?.label || 'Unknown',
+      exhaustion: exhaustion || 'normal',
+      freshPattern: alignedFreshPattern?.name || null,
+      divergence: alignedDiv ? `${alignedDiv.indicator} ${alignedDiv.kind}` : opposingDiv ? `${opposingDiv.indicator} ${opposingDiv.kind} (opposing)` : null,
+    },
     mtf: agg ? {
       score: agg.score,
       bias: agg.bias,
@@ -231,6 +308,7 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
       rsi: r.rsi,
     })),
     patterns: patterns.slice(0, 3),
+    divergences: divergences.slice(0, 3),
     invalidation: {
       support: support?.price ?? null,
       resistance: resistance?.price ?? null,
@@ -281,6 +359,7 @@ export function buildProDecision({
   payoutNoTouch = 1.35,
   minPct,
   maxPct,
+  bounds = null,
 } = {}) {
   const insights = buildInsights({ analysis, multi, lastPrice, decimals, timeframeId });
   if (!insights.ready) return standAside(insights, 'warming-up');
@@ -298,6 +377,8 @@ export function buildProDecision({
   const selectedMode = ['auto', 'touch', 'no_touch'].includes(mode) ? mode : 'auto';
   const floor = Number(minConfidence) || 0;
   const edgeFloor = Number(minEdge) || 0;
+  const minSeconds = bounds?.minSeconds ? Math.max(TOUCH_MIN_SECONDS, bounds.minSeconds) : TOUCH_MIN_SECONDS;
+  const maxSeconds = bounds?.maxSeconds ? Math.min(TOUCH_MAX_SECONDS, bounds.maxSeconds) : TOUCH_MAX_SECONDS;
   const candidates = [];
   const seen = new Set();
 
@@ -307,31 +388,59 @@ export function buildProDecision({
     const key = `${side}:${direction}`;
     if (seen.has(key)) return;
     seen.add(key);
+    const payout = side === 'touch' ? payoutTouch : payoutNoTouch;
     const plan = planTouch({
       side,
       price,
       sigma,
       regime: insights.regime,
-      payout: side === 'touch' ? payoutTouch : payoutNoTouch,
+      payout,
       minEdge: edgeFloor,
+      minSeconds,
+      maxSeconds,
       minPct: side === 'no_touch' ? Math.max(Number(minPct) || 0, 0.5) : minPct,
       maxPct,
     });
     if (!plan?.ok || !plan.chosen) return;
     const barrier = barrierFromPercent(price, direction, plan.pct, decimals);
     if (!Number.isFinite(Number(barrier))) return;
+    const barrierNum = Number(barrier);
+
+    // S/R clearance: a wall sitting between spot and the barrier hurts Touch
+    // probability while protecting No Touch.
+    const wall = direction === 'above' ? insights.invalidation?.resistance : insights.invalidation?.support;
+    const wallBlocks = wall != null && (direction === 'above'
+      ? wall > price && wall < barrierNum
+      : wall < price && wall > barrierNum);
 
     let confidence = insights.confidence;
     confidence += (plan.chosen.prob - 0.6) * 30;
     confidence += Math.min(8, Math.max(0, plan.chosen.ev * 100));
     if ((direction === 'above' && insights.bias === 'bullish') || (direction === 'below' && insights.bias === 'bearish')) confidence += 4;
-    if (side === 'no_touch' && insights.regime === 'compression') confidence += 4;
+    if (side === 'no_touch' && ((direction === 'below' && insights.bias === 'bullish') || (direction === 'above' && insights.bias === 'bearish'))) confidence += 4;
+    if (side === 'no_touch' && insights.regime === 'compression') confidence += 5;
     if (side === 'touch' && insights.regime === 'expansion') confidence += 4;
     if (side === 'touch' && insights.regime === 'compression') confidence -= 8;
-    confidence = Math.round(clamp(confidence, 0, 99));
+    if (wallBlocks && side === 'touch') confidence -= 6;
+    if (wallBlocks && side === 'no_touch') confidence += 5;
+    if (side === 'touch' && direction === 'above' && insights.exhaustion === 'overbought') confidence -= 8;
+    if (side === 'touch' && direction === 'below' && insights.exhaustion === 'oversold') confidence -= 8;
+    const micro = insights.micro || analysis.pa?.micro;
+    if (side === 'touch' && micro?.dealingRange) {
+      if (direction === 'above' && micro.dealingRange.zone === 'discount') confidence += 3;
+      if (direction === 'below' && micro.dealingRange.zone === 'premium') confidence += 3;
+      if (direction === 'above' && micro.dealingRange.position >= 0.85) confidence -= 5;
+      if (direction === 'below' && micro.dealingRange.position <= 0.15) confidence -= 5;
+    }
+    if (side === 'touch' && (micro?.inOb || micro?.inFvg)) confidence += 3;
+    if (side === 'touch' && micro?.alignment === 'aligned') confidence += 3;
+    if (side === 'touch' && micro?.alignment === 'counter') confidence -= 5;
+    confidence = Math.round(clamp(confidence, 0, 96));
 
-    const candidateScore = confidence * 0.6 + plan.chosen.prob * 100 * 0.25 + Math.max(0, plan.chosen.ev * 100) * 0.15;
+    const breakevenProb = payout > 0 ? +(1 / payout).toFixed(4) : null;
+    const candidateScore = confidence * 0.58 + plan.chosen.prob * 100 * 0.25 + Math.max(0, plan.chosen.ev * 100) * 0.17;
     const warnings = [...insights.warnings];
+    if (wallBlocks && side === 'touch') warnings.push(`A key ${direction === 'above' ? 'resistance' : 'support'} level (${wall.toFixed(decimals)}) sits between spot and the barrier.`);
     if (plan.chosen.prob < 0.6) warnings.push('Model hit rate is near the bottom of the probability band.');
     if (plan.chosen.seconds < 60) warnings.push('Seconds expiry: fast resolution, higher timing risk.');
     if (side === 'touch' && insights.regime === 'compression') warnings.push('Touch in compression needs an immediate move.');
@@ -340,8 +449,9 @@ export function buildProDecision({
 
     const rationale = [
       plan.reason,
-      `${analysis.confluence.trend?.label || 'Mixed'} trend with ${analysis.confluence.momentum?.label || 'neutral'} momentum.`,
+      `${analysis.confluence.trend?.label || 'Mixed'} trend${insights.adx != null ? ` (ADX ${insights.adx.toFixed(0)})` : ''} with ${analysis.confluence.momentum?.label || 'neutral'} momentum.`,
       `Structure is ${analysis.confluence.structure?.label || 'range'} (${analysis.pa?.state || 'wait'}).`,
+      wallBlocks ? (side === 'no_touch' ? `Protected by ${direction === 'above' ? 'resistance' : 'support'} at ${wall.toFixed(decimals)}.` : `Caution: ${direction === 'above' ? 'resistance' : 'support'} at ${wall.toFixed(decimals)} lies inside the path.`) : null,
       insights.mtf ? `${insights.mtf.alignment}% multi-timeframe alignment (${insights.mtf.bull} bull / ${insights.mtf.bear} bear).` : insights.scanOnly ? `All-market scan uses the ${timeframeId} timeframe.` : 'Multi-timeframe scan is still loading.',
       insights.atrPct != null ? `Volatility is ${analysis.confluence.volatility?.label || 'normal'} with ATR at ${insights.atrPct.toFixed(2)}% of spot.` : null,
     ].filter(Boolean);
@@ -350,14 +460,16 @@ export function buildProDecision({
       side,
       direction,
       label: `${side === 'touch' ? 'TOUCH' : 'NO TOUCH'} ${direction.toUpperCase()}`,
-      barrier: Number(barrier),
+      barrier: barrierNum,
       barrierPct: plan.pct,
       duration: plan.chosen.duration,
       unit: plan.chosen.unit,
       expiryLabel: plan.chosen.label,
       prob: plan.chosen.prob,
+      breakevenProb,
       ev: plan.chosen.ev,
-      payout: side === 'touch' ? payoutTouch : payoutNoTouch,
+      payout,
+      wallBlocks,
       confidence,
       grade: confidenceGrade(confidence),
       score: candidateScore,

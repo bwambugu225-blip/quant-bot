@@ -18,9 +18,11 @@ import PineModal from './components/PineModal.jsx';
 import ProModal from './components/ProModal.jsx';
 import Modal from './components/Modal.jsx';
 import Toast from './components/Toast.jsx';
+import QuantWidget from './components/QuantWidget.jsx';
 import { useBroker } from './broker/useBroker.js';
 import { usePineAutomation } from './pine/usePineAutomation.js';
 import { useProAutotrader } from './pro/useProAutotrader.js';
+import { useQuant } from './quant/useQuant.js';
 
 export default function ChartWorkspace() {
   const d = useMarketData();
@@ -29,6 +31,7 @@ export default function ChartWorkspace() {
   const automation = usePineAutomation(broker.broker, {
     candles: d.bars,
     symbol: d.symbol,
+    symbolInfo: d.symbolInfo,
     timeframeId: d.timeframeId,
     decimals: d.decimals,
     lastPrice: d.lastPrice,
@@ -55,6 +58,37 @@ export default function ChartWorkspace() {
   const [bottomOpen, setBottomOpen] = React.useState(() => (typeof window !== 'undefined' ? window.innerHeight > 820 && window.innerWidth > 900 : true));
   const [bottomTab, setBottomTab] = React.useState('mtf');
   const chartRef = React.useRef(null);
+
+  const openPanel = React.useCallback(panel => {
+    const closeAll = () => {
+      setIndicatorsOpen(false);
+      setSymbolsOpen(false);
+      setAiOpen(false);
+      setBrokerOpen(false);
+      setPineOpen(false);
+      setProOpen(false);
+      setRailOpen(false);
+      setSettingsOpen(false);
+    };
+    if (panel === 'none') { closeAll(); return; }
+    closeAll();
+    if (panel === 'indicators') setIndicatorsOpen(true);
+    else if (panel === 'symbols') setSymbolsOpen(true);
+    else if (panel === 'ai') setAiOpen(true);
+    else if (panel === 'broker') setBrokerOpen(true);
+    else if (panel === 'pine') setPineOpen(true);
+    else if (panel === 'pro') setProOpen(true);
+    else if (panel === 'analysis') setRailOpen(true);
+    else if (panel === 'settings') setSettingsOpen(true);
+  }, []);
+
+  const quant = useQuant({
+    d,
+    broker,
+    pro,
+    automation,
+    panels: { setBottomOpen, setBottomTab, openPanel },
+  });
 
   React.useEffect(() => {
     document.title = `${d.symbolInfo?.name || d.symbol} · APEX CHARTS`;
@@ -362,6 +396,7 @@ export default function ChartWorkspace() {
         status={d.status}
         symbolInfo={d.symbolInfo}
       />
+      <QuantWidget quant={quant} broker={broker} symbolInfo={d.symbolInfo} />
       <Toast toast={d.toast} />
     </div>
   );

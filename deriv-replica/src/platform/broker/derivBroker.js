@@ -7,9 +7,30 @@
 import { DerivClient, pickAccount, isDemoAccount } from '../../lib/derivClient.js';
 import { beginOAuth, ensureAccessToken, readOAuthSession, clearOAuthSession } from '../../lib/oauth.js';
 import { buildTouchProposal } from '../../lib/contracts.js';
+import { touchBoundsFromContracts } from '../../lib/touch.js';
 
 const TOKEN_KEY = 'deriv_token';
-const PROPOSAL_TIMEOUT = 10000;
+const PROPOSAL_TIMEOUT = 12000;
+
+export function formatTouchBarrier({ barrier, symbol = '', spot = null, direction = null, decimals = null, market = null, unit = 'm', duration = 5 }) {
+  const b = Number(barrier);
+  const s = Number(spot);
+  const isSynthetic = market === 'synthetic_index' || (!market && /^(R_|1HZ|JD|BOOM|CRASH|stpRNG|WLDE|WLD|RB|BEAR|BULL)/i.test(String(symbol || '')));
+  const unitSec = unit === 's' ? 1 : unit === 'h' ? 3600 : unit === 'd' ? 86400 : 60;
+  const under24h = (Number(duration) || 5) * unitSec < 86400;
+  const prec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 8 ? decimals : null;
+  const useRelative = under24h && !isSynthetic && market != null && Number.isFinite(s) && s > 0 && Number.isFinite(b);
+
+  if (useRelative) {
+    const diff = b - s;
+    const sign = direction === 'below' ? '-' : direction === 'above' ? '+' : (diff < 0 ? '-' : '+');
+    const abs = Math.abs(diff);
+    const formatted = prec != null ? abs.toFixed(prec) : String(Number(abs.toFixed(6)));
+    return `${sign}${formatted}`;
+  }
+  if (!Number.isFinite(b)) return String(barrier ?? '');
+  return prec != null ? b.toFixed(prec) : String(b);
+}
 
 function readToken() {
   try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
@@ -37,6 +58,8 @@ export class DerivBroker {
     this.positions = [];
     this._lastOrder = null;
     this._sending = false;
+    this._pendingProposalReqId = null;
+    this._boundsCache = new Map();
     this._restoring = false;
     this._proposalTimer = null;
     this._buyTimer = null;
@@ -51,6 +74,7 @@ export class DerivBroker {
       currency: 'USD',
       balance: 0,
       accounts: [],
+      protocol: 'v4',
       error: '',
       lastOrder: null,
       positions: [],
@@ -158,6 +182,7 @@ export class DerivBroker {
   logout() {
     this._clearProposalTimer();
     this._sending = false;
+    this._pendingProposalReqId = null;
     try { this.client.close(); } catch { /* already closed */ }
     clearOAuthSession();
     writeToken('');
@@ -168,7 +193,7 @@ export class DerivBroker {
     this.state = {
       status: 'idle', loggedIn: false, auth: false, accountId: null,
       accountType: 'demo', currency: 'USD', balance: 0, accounts: [],
-      error: '', lastOrder: null, positions: [],
+      protocol: 'v4', error: '', lastOrder: null, positions: [],
     };
     this._log('Disconnected from Deriv', 'i');
     this._emit('logout');
@@ -212,31 +237,79 @@ export class DerivBroker {
       balance: Number(event.balance ?? this.client.balance) || 0,
       currency: this._currency(),
       accounts: accountView(this._accounts),
+      protocol: this.client._wsProtocol || 'v4',
       lastOrder: this._lastOrder,
       error: '',
     }, 'authorized');
-    this._log(`Connected ${event.accountId} (${event.accountType})`, 's');
+    this._log(`Connected ${event.accountId} (${event.accountType} · ${this.client._wsProtocol || 'v4'})`, 's');
     for (const position of this.openPositions()) {
       this.client.send({ proposal_open_contract: 1, contract_id: position.id, subscribe: 1 });
     }
   }
 
   // ── quotes and orders ───────────────────────────────────────────────────
+  getTouchBounds(symbol) {
+    if (!symbol) return Promise.resolve(null);
+    const cached = this._boundsCache.get(symbol);
+    if (cached && Date.now() - cached.at < 15 * 60 * 1000) return Promise.resolve(cached.bounds);
+    return new Promise(resolve => {
+      if (!this.client?.requestContractsFor) { resolve(null); return; }
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(cached?.bounds || null);
+      }, 6000);
+      timer.unref?.();
+      const id = this.client.requestContractsFor(symbol, msg => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (msg?.error || !msg?.contracts_for) { resolve(cached?.bounds || null); return; }
+        const bounds = touchBoundsFromContracts(msg.contracts_for);
+        this._boundsCache.set(symbol, { at: Date.now(), bounds });
+        resolve(bounds);
+      });
+      if (id == null) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(cached?.bounds || null);
+      }
+    });
+  }
+
+  cachedTouchBounds(symbol) {
+    return this._boundsCache.get(symbol)?.bounds || null;
+  }
+
   quoteTouch(fields) {
     return new Promise((resolve, reject) => {
       let settled = false;
-      let id = null;
+      const { spot, direction, decimals, market, ...rest } = fields || {};
+      const formattedBarrier = rest.barrier != null
+        ? formatTouchBarrier({
+          barrier: rest.barrier,
+          symbol: rest.underlying_symbol || rest.symbol || '',
+          spot,
+          direction,
+          decimals,
+          market,
+          unit: rest.duration_unit || 'm',
+          duration: rest.duration || 5,
+        })
+        : rest.barrier;
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         reject(new Error('Quote timed out'));
       }, PROPOSAL_TIMEOUT);
       timer.unref?.();
-      id = this.client.requestProposal({
+      const id = this.client.requestProposal({
         amount: 1,
         basis: 'stake',
         currency: this.state.currency || 'USD',
-        ...fields,
+        ...rest,
+        ...(formattedBarrier != null ? { barrier: formattedBarrier } : {}),
       }, msg => {
         if (settled) return;
         settled = true;
@@ -252,15 +325,33 @@ export class DerivBroker {
     });
   }
 
-  placeTouch({ side, barrier, stake, duration, unit, symbol, source = 'manual', signal = null, prob = null, minEdge = null }) {
+  placeTouch({
+    side, barrier, stake, duration, unit, symbol,
+    source = 'manual', signal = null, prob = null, minEdge = null,
+    spot = null, direction = null, decimals = null, market = null,
+  }) {
     if (!this.state.auth) throw new Error('Connect a Deriv account first');
     if (this._sending) throw new Error('A proposal is already in flight');
     const currency = this.state.currency || 'USD';
     const raw = buildTouchProposal({ side, barrier, stake, duration, unit, symbol, currency });
+    const formattedBarrier = formatTouchBarrier({
+      barrier: raw.barrier,
+      symbol,
+      spot,
+      direction,
+      decimals,
+      market,
+      unit: raw.duration_unit,
+      duration: raw.duration,
+    });
+    raw.barrier = formattedBarrier;
+    const reqId = typeof this.client.nextId === 'function' ? this.client.nextId() : null;
+    this._pendingProposalReqId = reqId;
     this._lastOrder = {
       ...raw,
       side,
       barrier: Number(barrier),
+      barrierSent: raw.barrier,
       symbol,
       duration: raw.duration,
       unit: raw.duration_unit,
@@ -268,23 +359,29 @@ export class DerivBroker {
       signal,
       prob,
       minEdge,
+      reqId,
       placedAt: Date.now(),
     };
     this._sending = true;
     this._set({ status: 'trading', lastOrder: this._lastOrder, error: '' });
     this._log(`Proposal ${raw.contract_type} ${raw.amount.toFixed(2)} ${currency} ${symbol} ${raw.duration}${raw.duration_unit} @ ${raw.barrier}`, 't');
-    const sent = this.client.send({ proposal: 1, ...raw });
+    const sent = this.client.send(reqId != null ? { proposal: 1, ...raw, req_id: reqId } : { proposal: 1, ...raw });
     if (!sent) {
       this._sending = false;
+      this._pendingProposalReqId = null;
       this._set({ status: 'connected', error: 'Trading socket is not open' });
+      this._emit('proposal-error', { message: 'Trading socket is not open', order: this._lastOrder });
       throw new Error('Trading socket is not open');
     }
     this._clearProposalTimer();
     this._proposalTimer = setTimeout(() => {
       if (!this._sending) return;
       this._sending = false;
-      this._set({ status: 'connected', error: 'Proposal timed out' });
-      this._log('Proposal timed out', 'e');
+      this._pendingProposalReqId = null;
+      const text = 'Proposal timed out';
+      this._set({ status: 'connected', error: text });
+      this._log(text, 'e');
+      this._emit('proposal-error', { message: text, order: this._lastOrder });
     }, PROPOSAL_TIMEOUT);
     this._proposalTimer.unref?.();
     return this._lastOrder;
@@ -313,18 +410,28 @@ export class DerivBroker {
     if (msg.msg_type === 'buy') return this._onBuy(msg);
     if (msg.msg_type === 'proposal_open_contract') return this._onContract(msg.proposal_open_contract);
     if (msg.msg_type === 'sell') return this._onSell(msg);
-    if (msg.msg_type === 'error') {
+    if (msg.msg_type === 'error' || (msg.error && !msg.msg_type)) {
       const text = msg.error?.message || msg.error?.code || 'Deriv error';
+      if (msg.echo_req?.proposal) {
+        return this._onProposal(msg);
+      }
+      if (msg.echo_req?.buy) {
+        return this._onBuy(msg);
+      }
       this._log(text, 'e');
       this._set({ error: text, status: this.state.auth ? 'connected' : 'error' });
     }
   }
 
   _onProposal(msg) {
+    if (this._pendingProposalReqId != null && msg.req_id != null && msg.req_id !== this._pendingProposalReqId) {
+      return;
+    }
     this._clearProposalTimer();
     this._sending = false;
+    this._pendingProposalReqId = null;
     if (msg.error || !msg.proposal) {
-      const text = msg.error?.message || 'Proposal rejected';
+      const text = msg.error?.message || msg.error?.code || 'Proposal rejected';
       this._set({ status: 'connected', error: text });
       this._log(`Proposal rejected: ${text}`, 'e');
       this._emit('proposal-error', { message: text, order: this._lastOrder });
@@ -339,15 +446,23 @@ export class DerivBroker {
       askPrice: ask,
       payout,
       multiple: ask > 0 ? payout / ask : null,
+      spot: Number(p.spot) || this._lastOrder?.spot || null,
     };
     this._lastOrder = order;
     this._set({ lastOrder: order, status: 'trading' });
     this._emit('quote', order);
 
-    if (Number.isFinite(+order.prob) && Number.isFinite(+order.minEdge) && order.multiple != null) {
-      const ev = +order.prob * order.multiple - 1;
-      if (ev < +order.minEdge) {
-        const text = `Quote edge ${(ev * 100).toFixed(1)}% is below the ${(+order.minEdge * 100).toFixed(0)}% gate`;
+    // Only apply the live EV gate when prob and minEdge are explicitly provided.
+    // (`+null === 0` previously caused manual orders to be rejected with -100% EV.)
+    const hasProb = order.prob != null && order.prob !== '' && Number.isFinite(Number(order.prob));
+    const hasMinEdge = order.minEdge != null && order.minEdge !== '' && Number.isFinite(Number(order.minEdge));
+    if (hasProb && hasMinEdge && order.multiple != null) {
+      const ev = Number(order.prob) * order.multiple - 1;
+      const gate = Number(order.minEdge);
+      if (ev < gate) {
+        const rawPct = ev * 100;
+        const pct = Math.abs(rawPct) < 0.05 ? 0 : rawPct;
+        const text = `Quote edge ${pct.toFixed(1)}% is below the ${(gate * 100).toFixed(0)}% gate (live payout ${order.multiple.toFixed(2)}×)`;
         this._set({ status: 'connected', error: text });
         this._log(text, 'w');
         this._emit('proposal-error', { message: text, order });
@@ -355,22 +470,34 @@ export class DerivBroker {
       }
     }
 
+    const maxPrice = ask > 0 ? +Math.max(ask, Number(order.amount) || 0).toFixed(2) : Number(order.amount) || 0;
     this._sending = true;
     this._buyTimer = setTimeout(() => {
       if (!this._sending) return;
       this._sending = false;
-      this._set({ status: 'connected', error: 'Buy response timed out' });
-      this._log('Buy response timed out', 'e');
+      const text = 'Buy response timed out';
+      this._set({ status: 'connected', error: text });
+      this._log(text, 'e');
+      this._emit('buy-error', { message: text, order });
     }, PROPOSAL_TIMEOUT);
     this._buyTimer.unref?.();
     try {
-      this.client.buy(p.id, p.ask_price);
+      const sent = this.client.buy(p.id, maxPrice);
+      if (sent === false) {
+        this._clearProposalTimer();
+        this._sending = false;
+        const text = 'Trading socket is not open';
+        this._set({ status: 'connected', error: text });
+        this._log(`Buy failed: ${text}`, 'e');
+        this._emit('buy-error', { message: text, order });
+      }
     } catch (err) {
       this._clearProposalTimer();
       this._sending = false;
       const text = err.message || 'Could not send the buy';
       this._set({ status: 'connected', error: text });
       this._log(`Buy failed: ${text}`, 'e');
+      this._emit('buy-error', { message: text, order });
     }
   }
 
@@ -378,7 +505,7 @@ export class DerivBroker {
     this._clearProposalTimer();
     this._sending = false;
     if (msg.error || !msg.buy) {
-      const text = msg.error?.message || 'Buy rejected';
+      const text = msg.error?.message || msg.error?.code || 'Buy rejected';
       this._set({ status: 'connected', error: text });
       this._log(`Buy rejected: ${text}`, 'e');
       this._emit('buy-error', { message: text, order: this._lastOrder });

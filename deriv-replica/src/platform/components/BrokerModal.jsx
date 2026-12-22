@@ -29,8 +29,18 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
   const [quoting, setQuoting] = React.useState(false);
   const [quoteError, setQuoteError] = React.useState('');
   const [quoteNonce, setQuoteNonce] = React.useState(0);
+  const [bounds, setBounds] = React.useState(null);
   const [message, setMessage] = React.useState('');
+  const [notice, setNotice] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open || !broker?.broker?.subscribe) return undefined;
+    return broker.broker.subscribe((_state, event) => {
+      if (event === 'bought') setNotice('Order filled by venue.');
+      else if (event === 'proposal-error' || event === 'buy-error') setNotice('');
+    });
+  }, [open, broker?.broker]);
 
   const state = broker.state;
   const connected = !!state.auth;
@@ -41,6 +51,18 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
     if (!open) return;
     setTab(connected ? 'trade' : 'connect');
   }, [open, connected]);
+
+  React.useEffect(() => {
+    if (!open || !connected || !symbolInfo?.symbol || !broker.getTouchBounds) {
+      setBounds(null);
+      return undefined;
+    }
+    let cancelled = false;
+    broker.getTouchBounds(symbolInfo.symbol).then(b => {
+      if (!cancelled) setBounds(b || null);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, connected, symbolInfo?.symbol, broker]);
 
   const plan = React.useMemo(() => {
     if (!autoPlan || !analysis || !(Number(lastPrice) > 0)) return null;
@@ -55,8 +77,10 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
       regime: REGIME[analysis.confluence?.volatility?.label] || 'normal',
       payout: side === 'touch' ? 1.75 : 1.35,
       minEdge: 0.04,
+      minSeconds: bounds?.minSeconds,
+      maxSeconds: bounds?.maxSeconds,
     });
-  }, [autoPlan, analysis, lastPrice, timeframeId, side]);
+  }, [autoPlan, analysis, lastPrice, timeframeId, side, bounds]);
 
   const effectivePct = autoPlan && plan?.pct ? plan.pct : barrierPct;
   const effectiveDuration = autoPlan && plan?.chosen ? plan.chosen.duration : duration;
@@ -83,19 +107,24 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
           duration: effectiveDuration,
           duration_unit: effectiveUnit,
           barrier: String(quoteBarrier),
+          spot: Number(lastPrice),
+          direction,
+          decimals,
+          market: symbolInfo?.market,
         });
         if (cancelled) return;
         const ask = Number(p.ask_price) || 0;
         const payout = Number(p.payout) || 0;
-        setQuote({ ask, payout, multiple: ask > 0 ? payout / ask : null });
+        const multiple = ask > 0 ? payout / ask : null;
+        setQuote({ ask, payout, multiple, breakeven: multiple > 0 ? 1 / multiple : null });
       } catch (err) {
         if (!cancelled) { setQuote(null); setQuoteError(err.message || 'Quote failed'); }
       } finally {
         if (!cancelled) setQuoting(false);
       }
-    }, 700);
+    }, 650);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [open, tab, connected, canTrade, side, symbolInfo?.symbol, stake, currency, direction, autoPlan, duration, unit, barrierPct, decimals, quoteNonce]);
+  }, [open, tab, connected, canTrade, side, symbolInfo?.symbol, symbolInfo?.market, stake, currency, direction, effectiveDuration, effectiveUnit, effectivePct, decimals, quoteNonce]);
 
   const connectToken = async () => {
     setBusy(true);
@@ -113,6 +142,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
 
   const place = () => {
     setMessage('');
+    setNotice('');
     try {
       broker.placeTouch({
         side,
@@ -121,9 +151,13 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
         duration: effectiveDuration,
         unit: effectiveUnit,
         symbol: symbolInfo?.symbol,
+        spot: Number(lastPrice),
+        direction,
+        decimals,
+        market: symbolInfo?.market,
         source: 'manual',
       });
-      setMessage('Proposal sent. The venue quote will fill the order.');
+      setNotice('Sending order. Waiting for venue confirmation…');
     } catch (err) {
       setMessage(err.message || 'Order rejected');
     }
@@ -188,7 +222,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
           <section className="settings-card">
             <h3>Session</h3>
             <div className="settings-kv"><span>State</span><strong className={`state-${state.status}`}>{state.status}</strong></div>
-            <div className="settings-kv"><span>Trading socket</span><strong>{state.auth ? 'authorized' : 'not authorized'}</strong></div>
+            <div className="settings-kv"><span>Trading socket</span><strong>{state.auth ? `authorized (${state.protocol || 'v4'})` : 'not authorized'}</strong></div>
             <div className="settings-kv"><span>Balance</span><strong>{money(state.balance, currency)}</strong></div>
             <div className="settings-kv"><span>Account</span><strong>{state.accountId || '—'}</strong></div>
             <p className="settings-note">The broker socket is only used for balance, proposals, buys and settlements. Market candles continue on the public feed.</p>
@@ -252,6 +286,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
             <button type="button" className="btn btn--primary btn--block" onClick={place} disabled={!canTrade}>
               <Icon name="zap" size={15} /> Place {side === 'touch' ? 'Touch' : 'No Touch'}
             </button>
+            {notice ? <p className="broker-notice">{notice}</p> : null}
             {message ? <p className="broker-error">{message}</p> : null}
           </section>
 
@@ -263,6 +298,8 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
             <div className="settings-kv"><span>Distance</span><strong>{Number(effectivePct).toFixed(2)}%</strong></div>
             <div className="settings-kv"><span>Expiry</span><strong>{effectiveDuration}{effectiveUnit}</strong></div>
             <div className="settings-kv"><span>Quote</span><strong>{quoting ? 'quoting…' : quote ? `${quote.multiple?.toFixed(2) ?? '—'}× · ${money(quote.payout, currency)}` : '—'}</strong></div>
+            {quote?.breakeven != null ? <div className="settings-kv"><span>Breakeven win rate</span><strong>{(quote.breakeven * 100).toFixed(1)}%</strong></div> : null}
+            {bounds ? <div className="settings-kv"><span>Venue expiry range</span><strong>{bounds.minSeconds}s – {Math.round(bounds.maxSeconds / 60)}m</strong></div> : null}
             {connected ? <button type="button" className="text-btn" onClick={() => setQuoteNonce(n => n + 1)}>Refresh quote</button> : null}
             {autoPlan && plan?.chosen ? <p className="settings-note">Auto plan: {plan.chosen.label} · modelled win {((plan.chosen.prob || 0) * 100).toFixed(0)}% · EV {(plan.chosen.ev * 100).toFixed(1)}%.</p> : null}
             {quoteError ? <p className="broker-error">{quoteError}</p> : null}

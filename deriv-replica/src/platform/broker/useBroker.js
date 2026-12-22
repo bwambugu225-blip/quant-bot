@@ -29,5 +29,7 @@ export function useBroker() {
     topUpDemo: amount => broker.topUpDemo(amount),
     quoteTouch: fields => broker.quoteTouch(fields),
     placeTouch: fields => broker.placeTouch(fields),
+    getTouchBounds: symbol => broker.getTouchBounds(symbol),
+    cachedTouchBounds: symbol => broker.cachedTouchBounds(symbol),
   };
 }

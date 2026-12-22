@@ -63,6 +63,7 @@ export async function scanMarkets({
   minConfidence = 0,
   minEdge = 0,
   gapMs = PRO_SCAN_DEFAULTS.gapMs,
+  getBounds,
   onProgress,
   onQualified,
   shouldStop,
@@ -81,6 +82,7 @@ export async function scanMarkets({
       if (!Array.isArray(candles) || candles.length < 60) throw new Error('Not enough candles');
       const analysis = analyze(candles, { pip: info.decimals ?? 2 });
       const lastPrice = Number(candles[candles.length - 1]?.close);
+      const bounds = typeof getBounds === 'function' ? getBounds(info.symbol) : null;
       const decision = buildProDecision({
         analysis,
         multi: { scanOnly: true },
@@ -91,6 +93,7 @@ export async function scanMarkets({
         mode,
         minConfidence,
         minEdge,
+        bounds,
       });
       const row = {
         symbol: info.symbol,
@@ -137,6 +140,11 @@ export async function scanMarkets({
   }
 
   const ranked = rankScans(rows);
+  const summary = {
+    aPlus: ranked.filter(r => r.grade === 'A+').length,
+    aGrade: ranked.filter(r => r.grade === 'A').length,
+    avgConfidence: ranked.length ? Math.round(ranked.reduce((s, r) => s + (Number(r.confidence) || 0), 0) / ranked.length) : 0,
+  };
   return {
     at: Date.now(),
     timeframeId,
@@ -146,6 +154,7 @@ export async function scanMarkets({
     qualified: ranked.length,
     rows,
     ranked,
+    summary,
     first: first || ranked[0] || null,
     best: ranked[0] || null,
     errors,

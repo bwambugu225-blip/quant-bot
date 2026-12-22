@@ -38,20 +38,340 @@ export function findSwings(candles, look = 3, span = 180) {
 
 // The most recent unfilled 3-candle imbalance, preferring one in the direction
 // of the current bias. A fair-value gap is the space between candle i-2 and i.
-export function findFVG(candles, dir = null, span = 80) {
+// Tracks mitigation across subsequent bars so fully filled gaps are skipped.
+export function findFVG(candles, dir = null, span = 80, opts = {}) {
   const n = candles.length;
   const from = Math.max(2, n - span);
+  const atr = isNum(opts.atr) && opts.atr > 0 ? opts.atr : null;
+  const includeMitigated = Boolean(opts.includeMitigated);
+  const lastClose = n > 0 ? candles[n - 1].close : null;
+  const tol = atr ? atr * 0.25 : 0;
+
   for (let i = n - 1; i >= from; i--) {
     const a = candles[i - 2];
     const c = candles[i];
-    if (c.low > a.high && (!dir || dir === 'up')) {
-      return { lo: a.high, hi: c.low, kind: 'demand', i, dir: 'up' };
+    const isUp = c.low > a.high && (!dir || dir === 'up');
+    const isDown = c.high < a.low && (!dir || dir === 'down');
+    if (!isUp && !isDown) continue;
+
+    const lo = isUp ? a.high : c.high;
+    const hi = isUp ? c.low : a.low;
+    const size = hi - lo;
+    if (!(size > 0)) continue;
+
+    let fillPct = 0;
+    let tapped = false;
+    if (isUp) {
+      let minLow = Infinity;
+      for (let j = i + 1; j < n; j++) {
+        if (candles[j].low < minLow) minLow = candles[j].low;
+      }
+      if (minLow < Infinity) {
+        tapped = minLow <= hi;
+        if (minLow < hi) fillPct = clamp((hi - minLow) / size, 0, 1);
+      }
+    } else {
+      let maxHigh = -Infinity;
+      for (let j = i + 1; j < n; j++) {
+        if (candles[j].high > maxHigh) maxHigh = candles[j].high;
+      }
+      if (maxHigh > -Infinity) {
+        tapped = maxHigh >= lo;
+        if (maxHigh > lo) fillPct = clamp((maxHigh - lo) / size, 0, 1);
+      }
     }
-    if (c.high < a.low && (!dir || dir === 'down')) {
-      return { lo: c.high, hi: a.low, kind: 'supply', i, dir: 'down' };
+
+    const mitigated = fillPct >= 1;
+    if (mitigated && !includeMitigated) continue;
+
+    const mid = (lo + hi) / 2;
+    const inZone = isNum(lastClose) && lastClose >= lo - tol && lastClose <= hi + tol;
+    const tapFrom = Math.max(i + 1, n - 2);
+    let recentlyTapped = false;
+    for (let j = tapFrom; j < n; j++) {
+      if (isUp ? candles[j].low <= hi + tol && candles[j].high >= lo - tol
+        : candles[j].high >= lo - tol && candles[j].low <= hi + tol) {
+        recentlyTapped = true;
+        break;
+      }
     }
+    return {
+      lo,
+      hi,
+      mid,
+      kind: isUp ? 'demand' : 'supply',
+      i,
+      dir: isUp ? 'up' : 'down',
+      size,
+      sizeAtr: atr ? +(size / atr).toFixed(2) : null,
+      fillPct: +fillPct.toFixed(2),
+      mitigated,
+      tapped,
+      recentlyTapped,
+      inZone,
+      ageBars: n - 1 - i,
+    };
   }
   return null;
+}
+
+// Last opposing candle prior to an impulsive displacement leg, filtered to
+// unmitigated (unbroken) institutional supply/demand origin zones.
+export function findOrderBlock(candles, atr, dir = null, span = 60) {
+  const n = candles.length;
+  if (n < 6 || !isNum(atr) || atr <= 0) return null;
+  const from = Math.max(1, n - span);
+  const lastClose = candles[n - 1].close;
+  const tol = atr * 0.25;
+
+  for (let i = n - 2; i >= from; i--) {
+    const leg = candles[i];
+    const legShape = candleShape(leg);
+    const legDir = legShape.bull ? 'up' : legShape.bear ? 'down' : null;
+    if (!legDir || (dir && legDir !== dir)) continue;
+
+    const next = candles[i + 1];
+    const twoBarMove = legDir === 'up'
+      ? Math.max(leg.close, next.close) - leg.open
+      : leg.open - Math.min(leg.close, next.close);
+    const dispAtr = Math.max(legShape.body / atr, twoBarMove / atr * 0.7);
+    if (dispAtr < 1.15) continue;
+
+    // Locate the opposing base candle right before the impulse (up to 2 bars back).
+    let obIdx = -1;
+    for (let k = i - 1; k >= Math.max(0, i - 2); k--) {
+      const s = candleShape(candles[k]);
+      if ((legDir === 'up' && s.bear) || (legDir === 'down' && s.bull)) {
+        obIdx = k;
+        break;
+      }
+    }
+    if (obIdx < 0) continue;
+
+    const ob = candles[obIdx];
+    const lo = Math.min(ob.open, ob.close, ob.low);
+    const hi = Math.max(ob.open, ob.close, ob.high);
+    if (!(hi > lo)) continue;
+
+    let invalidated = false;
+    let tapped = false;
+    let recentlyTapped = false;
+    for (let j = i + 1; j < n; j++) {
+      if (legDir === 'up') {
+        if (candles[j].close < lo) { invalidated = true; break; }
+        if (candles[j].low <= hi) {
+          tapped = true;
+          if (j >= n - 2) recentlyTapped = true;
+        }
+      } else {
+        if (candles[j].close > hi) { invalidated = true; break; }
+        if (candles[j].high >= lo) {
+          tapped = true;
+          if (j >= n - 2) recentlyTapped = true;
+        }
+      }
+    }
+    if (invalidated) continue;
+
+    const inZone = isNum(lastClose) && lastClose >= lo - tol && lastClose <= hi + tol;
+    return {
+      lo,
+      hi,
+      mid: (lo + hi) / 2,
+      kind: legDir === 'up' ? 'demand' : 'supply',
+      dir: legDir,
+      i: obIdx,
+      ageBars: n - 1 - obIdx,
+      tapped,
+      recentlyTapped,
+      inZone,
+      mitigated: false,
+      displacementAtr: +dispAtr.toFixed(2),
+    };
+  }
+  return null;
+}
+
+// Equal highs (EQH) and equal lows (EQL) liquidity pools plus recent sweeps.
+export function findLiquidityPools(candles, highs = [], lows = [], atr = null) {
+  const n = candles.length;
+  if (n < 5) return { eqh: [], eql: [], nearestPool: null, recentSweep: null };
+  const px = candles[n - 1].close;
+  const effAtr = isNum(atr) && atr > 0 ? atr : px * 0.002;
+  const tol = effAtr * 0.35;
+
+  const cluster = (pivots, side) => {
+    const pools = [];
+    for (const pt of pivots) {
+      const match = pools.find(p => Math.abs(p.level - pt.price) <= tol);
+      if (match) {
+        match.level = (match.level * match.touches + pt.price) / (match.touches + 1);
+        match.touches += 1;
+        match.lastIdx = Math.max(match.lastIdx, pt.i);
+        match.high = Math.max(match.high, pt.price);
+        match.low = Math.min(match.low, pt.price);
+      } else {
+        pools.push({ side, label: side === 'high' ? 'EQH' : 'EQL', level: pt.price, touches: 1, lastIdx: pt.i, high: pt.price, low: pt.price });
+      }
+    }
+    return pools
+      .filter(p => p.touches >= 2)
+      .map(p => {
+        let swept = false;
+        let sweepAge = null;
+        for (let j = p.lastIdx + 1; j < n; j++) {
+          const bar = candles[j];
+          if (side === 'high' && bar.high > p.high && bar.close < p.level) {
+            swept = true;
+            sweepAge = n - 1 - j;
+          } else if (side === 'low' && bar.low < p.low && bar.close > p.level) {
+            swept = true;
+            sweepAge = n - 1 - j;
+          }
+        }
+        return {
+          ...p,
+          ageBars: n - 1 - p.lastIdx,
+          swept,
+          sweepAge,
+          distanceAtr: +((p.level - px) / effAtr).toFixed(2),
+        };
+      })
+      .sort((a, b) => Math.abs(a.distanceAtr) - Math.abs(b.distanceAtr))
+      .slice(0, 3);
+  };
+
+  const eqh = cluster(highs, 'high');
+  const eql = cluster(lows, 'low');
+  const all = [...eqh, ...eql].sort((a, b) => Math.abs(a.distanceAtr) - Math.abs(b.distanceAtr));
+
+  // Scan the last 3 bars for fresh swing or pool sweeps.
+  let recentSweep = null;
+  const lastLow = lows.length ? lows[lows.length - 1] : null;
+  const lastHigh = highs.length ? highs[highs.length - 1] : null;
+  for (let j = n - 1; j >= Math.max(0, n - 3); j--) {
+    const bar = candles[j];
+    const s = candleShape(bar);
+    if (lastLow && j > lastLow.i && bar.low < lastLow.price && bar.close > lastLow.price && s.lower > s.body * 0.7) {
+      recentSweep = {
+        kind: 'bull_sweep',
+        level: lastLow.price,
+        ageBars: n - 1 - j,
+        wickAtr: +(Math.abs(lastLow.price - bar.low) / effAtr).toFixed(2),
+      };
+      break;
+    }
+    if (lastHigh && j > lastHigh.i && bar.high > lastHigh.price && bar.close < lastHigh.price && s.upper > s.body * 0.7) {
+      recentSweep = {
+        kind: 'bear_sweep',
+        level: lastHigh.price,
+        ageBars: n - 1 - j,
+        wickAtr: +(Math.abs(bar.high - lastHigh.price) / effAtr).toFixed(2),
+      };
+      break;
+    }
+  }
+
+  return { eqh, eql, nearestPool: all[0] || null, recentSweep };
+}
+
+// Dealing range, premium/discount equilibrium (50%), and OTE (0.618-0.786) pocket.
+export function analyzeDealingRange(candles, highs = [], lows = [], px = null, bias = null) {
+  const n = candles.length;
+  if (!n) return null;
+  const price = isNum(px) ? px : candles[n - 1].close;
+  const recent = candles.slice(-50);
+  const rangeHi = Math.max(...recent.map(k => k.high));
+  const rangeLo = Math.min(...recent.map(k => k.low));
+  const lastHi = highs.length ? highs[highs.length - 1].price : rangeHi;
+  const lastLo = lows.length ? lows[lows.length - 1].price : rangeLo;
+  const high = Math.max(lastHi, rangeHi);
+  const low = Math.min(lastLo, rangeLo);
+  const width = high - low;
+  if (!(width > 0)) return null;
+
+  const eq = (high + low) / 2;
+  const position = clamp((price - low) / width, 0, 1);
+  const zone = position < 0.4 ? 'discount' : position > 0.6 ? 'premium' : 'equilibrium';
+  const bullOte = position >= 0.214 && position <= 0.382;
+  const bearOte = position >= 0.618 && position <= 0.786;
+
+  let biasFit = 'neutral';
+  if (bias === 'up') {
+    biasFit = position <= 0.5 ? 'favorable' : position >= 0.8 ? 'extended' : 'neutral';
+  } else if (bias === 'down') {
+    biasFit = position >= 0.5 ? 'favorable' : position <= 0.2 ? 'extended' : 'neutral';
+  }
+
+  return {
+    high,
+    low,
+    eq,
+    position: +position.toFixed(3),
+    positionPct: Math.round(position * 100),
+    zone,
+    inOte: { bull: bullOte, bear: bearOte },
+    biasFit,
+  };
+}
+
+// Micro-candle orderflow read: close strength, displacement, impulse streak,
+// compression coil (inside bar / NR7), wick dominance and absorption.
+export function analyzeCandleMicro(candles, atr = null) {
+  const n = candles.length;
+  if (n < 2) return null;
+  const c = candles[n - 1];
+  const p = candles[n - 2];
+  const s = candleShape(c);
+  const effAtr = isNum(atr) && atr > 0 ? atr : s.range;
+  const closeStrength = (c.close - c.low) / s.range;
+  const upperWickRatio = s.upper / s.range;
+  const lowerWickRatio = s.lower / s.range;
+  const displacementAtr = s.body / effAtr;
+  const direction = s.bull ? 'bull' : s.bear ? 'bear' : 'doji';
+
+  // Consecutive same-direction closes ending at current bar.
+  let impulseStreak = 0;
+  if (direction === 'bull' || direction === 'bear') {
+    const sign = direction === 'bull' ? 1 : -1;
+    for (let i = n - 1; i >= 0; i--) {
+      const k = candles[i];
+      if ((sign > 0 && k.close > k.open) || (sign < 0 && k.close < k.open)) impulseStreak += sign;
+      else break;
+    }
+  }
+
+  const insideBar = c.high < p.high && c.low > p.low;
+  const ranges7 = candles.slice(-7).map(k => Math.max(0, k.high - k.low));
+  const nr7 = ranges7.length >= 7 && (c.high - c.low) <= Math.min(...ranges7);
+  const avgRange3 = candles.slice(-3).reduce((sum, k) => sum + (k.high - k.low), 0) / Math.min(3, n);
+  const coil = insideBar || nr7 || avgRange3 < effAtr * 0.65;
+  const absorption = Math.max(upperWickRatio, lowerWickRatio) >= 0.55 && s.bodyRatio <= 0.32;
+
+  const last3 = candles.slice(-3).map(candleShape);
+  const avgLower = last3.reduce((sum, k) => sum + k.lower / k.range, 0) / last3.length;
+  const avgUpper = last3.reduce((sum, k) => sum + k.upper / k.range, 0) / last3.length;
+  const wickDominance = avgLower - avgUpper > 0.14 ? 'buying' : avgUpper - avgLower > 0.14 ? 'selling' : 'balanced';
+
+  let orderflow = 'mixed';
+  if ((closeStrength >= 0.65 && impulseStreak >= 1) || (wickDominance === 'buying' && s.bull)) orderflow = 'bullish';
+  else if ((closeStrength <= 0.35 && impulseStreak <= -1) || (wickDominance === 'selling' && s.bear)) orderflow = 'bearish';
+
+  return {
+    direction,
+    closeStrength: +closeStrength.toFixed(2),
+    bodyRatio: +s.bodyRatio.toFixed(2),
+    upperWickRatio: +upperWickRatio.toFixed(2),
+    lowerWickRatio: +lowerWickRatio.toFixed(2),
+    displacementAtr: +displacementAtr.toFixed(2),
+    impulseStreak,
+    insideBar,
+    nr7,
+    coil,
+    absorption,
+    wickDominance,
+    orderflow,
+  };
 }
 
 // Turn confirmed pivots into chart labels.
@@ -74,16 +394,31 @@ function candleShape(c) {
   return { range, body, upper, lower, bodyRatio: body / range, bull: c.close > c.open, bear: c.close < c.open };
 }
 
+function classifySwingStructure(highs, lows) {
+  const sh = highs.length ? highs[highs.length - 1] : null;
+  const sl = lows.length ? lows[lows.length - 1] : null;
+  const prevSh = highs.length > 1 ? highs[highs.length - 2] : null;
+  const prevSl = lows.length > 1 ? lows[lows.length - 2] : null;
+  if (sh && sl && prevSh && prevSl) {
+    if (sh.price > prevSh.price && sl.price > prevSl.price) return 'up';
+    if (sh.price < prevSh.price && sl.price < prevSl.price) return 'down';
+  }
+  return 'range';
+}
+
 export function analyzePriceAction(candles, opts = {}) {
   const pip = opts.pip ?? 2;
   const empty = {
-    state: 'wait', bias: null, structure: 'unknown', phase: 'unknown', regime: 'quiet', quality: 0,
+    state: 'wait', bias: null, structure: 'unknown', internalStructure: 'unknown', alignment: 'ranging',
+    phase: 'unknown', regime: 'quiet', quality: 0,
     reason: 'Warming up — waiting for enough closed bars.', confirmations: [],
     extension: 0, atr: null, ema20: null, ema50: null, rsi: null,
     adx: null, efficiency: null, macdHist: null, bbSqueeze: false, sweep: null,
     swingHigh: null, swingLow: null, supportLevel: null, resistanceLevel: null,
-    swings: [], zone: null, fvg: null, entry: null, stop: null, target: null,
-    bos: null, choch: null, atSupport: false, atResistance: false,
+    swings: [], zone: null, fvg: null, orderBlock: null, dealingRange: null, liquidityPools: null,
+    entry: null, stop: null, target: null,
+    bos: null, choch: null, wickBreak: null, atSupport: false, atResistance: false,
+    micro: null,
     strategy: { side: 'wait', direction: null, distancePct: null, reason: 'Warming up.' },
   };
   if (!Array.isArray(candles) || candles.length < (opts.minBars ?? 45)) return empty;
@@ -117,37 +452,104 @@ export function analyzePriceAction(candles, opts = {}) {
   const bbWidth = isNum(bbUp) && isNum(bbLo) && isNum(bbMid) && bbMid > 0 ? (bbUp - bbLo) / bbMid : null;
   const bbSqueeze = isNum(bbWidth) && px > 0 ? bbWidth < (atr / px) * 3.2 : false;
 
+  // Dual-scale swings: external (look=3) for major structure & chart labels,
+  // internal (look=2) for micro orderflow shifts & pullback detection.
   const { highs, lows } = findSwings(candles, 3, 180);
+  const internalSwings = findSwings(candles, 2, 80);
   const sh = highs.length ? highs[highs.length - 1] : null;
   const sl = lows.length ? lows[lows.length - 1] : null;
-  const prevSh = highs.length > 1 ? highs[highs.length - 2] : null;
-  const prevSl = lows.length > 1 ? lows[lows.length - 2] : null;
+  const ish = internalSwings.highs.length ? internalSwings.highs[internalSwings.highs.length - 1] : null;
+  const isl = internalSwings.lows.length ? internalSwings.lows[internalSwings.lows.length - 1] : null;
 
-  let structure = 'range';
-  if (sh && sl && prevSh && prevSl && sh.price > prevSh.price && sl.price > prevSl.price) structure = 'up';
-  else if (sh && sl && prevSh && prevSl && sh.price < prevSh.price && sl.price < prevSl.price) structure = 'down';
-  else if (e20 - e50 > atr * 0.5 && px > e50) structure = 'up';
-  else if (e50 - e20 > atr * 0.5 && px < e50) structure = 'down';
+  let structure = classifySwingStructure(highs, lows);
+  if (structure === 'range') {
+    if (e20 - e50 > atr * 0.5 && px > e50) structure = 'up';
+    else if (e50 - e20 > atr * 0.5 && px < e50) structure = 'down';
+  }
+  let internalStructure = classifySwingStructure(internalSwings.highs, internalSwings.lows);
 
+  const c = candles[n - 1];
+  const p = candles[n - 2];
+
+  // Distinguish body-close BOS from wick-only liquidity pokes.
   const bosUp = sh ? px > sh.price : false;
   const bosDown = sl ? px < sl.price : false;
-  const bos = bosUp ? { dir: 'up', level: sh.price, bars: n - 1 - sh.i, at: n - 1 }
-    : bosDown ? { dir: 'down', level: sl.price, bars: n - 1 - sl.i, at: n - 1 } : null;
-  const choch = structure === 'down' && bosUp ? { dir: 'up', level: sh.price, at: n - 1 }
-    : structure === 'up' && bosDown ? { dir: 'down', level: sl.price, at: n - 1 } : null;
+  const bos = bosUp
+    ? {
+      dir: 'up',
+      level: sh.price,
+      bars: n - 1 - sh.i,
+      at: n - 1,
+      kind: 'close',
+      fresh: p.close <= sh.price,
+      displacementAtr: +((px - sh.price) / atr).toFixed(2),
+    }
+    : bosDown
+      ? {
+        dir: 'down',
+        level: sl.price,
+        bars: n - 1 - sl.i,
+        at: n - 1,
+        kind: 'close',
+        fresh: p.close >= sl.price,
+        displacementAtr: +((sl.price - px) / atr).toFixed(2),
+      }
+      : null;
+
+  const wickUp = !bosUp && sh && c.high > sh.price && c.close <= sh.price;
+  const wickDown = !bosDown && sl && c.low < sl.price && c.close >= sl.price;
+  const wickBreak = wickUp
+    ? { dir: 'up', level: sh.price, kind: 'wick', at: n - 1, wickAtr: +((c.high - sh.price) / atr).toFixed(2) }
+    : wickDown
+      ? { dir: 'down', level: sl.price, kind: 'wick', at: n - 1, wickAtr: +((sl.price - c.low) / atr).toFixed(2) }
+      : null;
+
+  const choch = structure === 'down' && bosUp
+    ? { dir: 'up', level: sh.price, at: n - 1, kind: 'close', fresh: p.close <= sh.price, displacementAtr: +((px - sh.price) / atr).toFixed(2) }
+    : structure === 'up' && bosDown
+      ? { dir: 'down', level: sl.price, at: n - 1, kind: 'close', fresh: p.close >= sl.price, displacementAtr: +((sl.price - px) / atr).toFixed(2) }
+      : null;
+
+  // Internal micro BOS / CHOCH (earlier shift signal on look=2 swings).
+  const iBosUp = ish ? px > ish.price : false;
+  const iBosDown = isl ? px < isl.price : false;
+  const internalBos = iBosUp
+    ? { dir: 'up', level: ish.price, bars: n - 1 - ish.i, kind: 'close', fresh: p.close <= ish.price }
+    : iBosDown
+      ? { dir: 'down', level: isl.price, bars: n - 1 - isl.i, kind: 'close', fresh: p.close >= isl.price }
+      : null;
+  const internalChoch = (internalStructure === 'down' && iBosUp)
+    ? { dir: 'up', level: ish.price, kind: 'close', fresh: p.close <= ish.price }
+    : (internalStructure === 'up' && iBosDown)
+      ? { dir: 'down', level: isl.price, kind: 'close', fresh: p.close >= isl.price }
+      : null;
+
+  if (internalStructure === 'range' && internalBos) internalStructure = internalBos.dir;
 
   const ext = (px - e20) / atr;
   const extAbs = Math.abs(ext);
   const dir = structure === 'up' ? 'up' : structure === 'down' ? 'down' : null;
-  const fvg = findFVG(candles, dir, 90);
+  const fvg = findFVG(candles, dir, 90, { atr });
+  const orderBlock = findOrderBlock(candles, atr, dir, 60);
+  const liquidityPools = findLiquidityPools(candles, highs, lows, atr);
+  const dealingRange = analyzeDealingRange(candles, highs, lows, px, dir);
+  const candleMicro = analyzeCandleMicro(candles, atr);
+
   const valueLo = e20 - atr * 0.8;
   const valueHi = e20 + atr * 0.8;
   const nearEma = px >= valueLo && px <= valueHi;
-  const inFvg = fvg ? px >= fvg.lo - atr * 0.3 && px <= fvg.hi + atr * 0.3 : false;
-  const nearValue = nearEma || inFvg;
+  const inFvg = Boolean(fvg?.inZone || fvg?.recentlyTapped) || (fvg ? px >= fvg.lo - atr * 0.3 && px <= fvg.hi + atr * 0.3 : false);
+  const inOb = Boolean(orderBlock?.inZone || orderBlock?.recentlyTapped);
+  const nearValue = nearEma || inFvg || inOb;
 
-  const c = candles[n - 1];
-  const p = candles[n - 2];
+  // Multi-scale alignment between external swing structure and internal micro structure.
+  let alignment = 'ranging';
+  if (structure === 'up' || structure === 'down') {
+    if (internalStructure === structure) alignment = 'aligned';
+    else if (internalStructure === 'range' || nearValue) alignment = 'pullback';
+    else alignment = 'counter';
+  }
+
   const shape = candleShape(c);
   const pshape = candleShape(p);
   const bullEngulf = shape.bull && pshape.bear && c.close >= p.high && c.open <= p.close;
@@ -164,7 +566,7 @@ export function analyzePriceAction(candles, opts = {}) {
   // Liquidity sweep / spring & upthrust detection
   const bullSweep = sl && c.low < sl.price && c.close > sl.price && shape.lower > shape.body * 0.8;
   const bearSweep = sh && c.high > sh.price && c.close < sh.price && shape.upper > shape.body * 0.8;
-  const sweep = bullSweep ? 'bull_sweep' : bearSweep ? 'bear_sweep' : null;
+  const sweep = bullSweep ? 'bull_sweep' : bearSweep ? 'bear_sweep' : liquidityPools.recentSweep?.kind || null;
 
   const macdBull = isNum(macdHist) && isNum(macdHistPrev) && (macdHist > macdHistPrev || macdHist > 0);
   const macdBear = isNum(macdHist) && isNum(macdHistPrev) && (macdHist < macdHistPrev || macdHist < 0);
@@ -178,18 +580,27 @@ export function analyzePriceAction(candles, opts = {}) {
   if (bearEngulf) conf.push('bearish engulfing');
   if (bullPin) conf.push('rejection wick');
   if (bearPin) conf.push('rejection wick');
-  if (bullSweep) conf.push('liquidity sweep low');
-  if (bearSweep) conf.push('liquidity sweep high');
+  if (bullSweep || liquidityPools.recentSweep?.kind === 'bull_sweep') conf.push('liquidity sweep low');
+  if (bearSweep || liquidityPools.recentSweep?.kind === 'bear_sweep') conf.push('liquidity sweep high');
   if (closeBackAbove) conf.push('closed back above value');
   if (closeBackBelow) conf.push('closed back below value');
+  if (inFvg) conf.push(`inside ${fvg.kind} FVG`);
+  if (inOb) conf.push(`inside ${orderBlock.kind} OB`);
+  if (alignment === 'aligned') conf.push('internal/swing aligned');
   if (rsiTurnUp || rsiTurnDown) conf.push('momentum turning');
   if (adxTrend) conf.push(`ADX ${adxVal.toFixed(0)}`);
   if (bos) conf.push(`break of structure ${bos.dir === 'up' ? 'up' : 'down'}`);
+  if (wickBreak) conf.push(`wick sweep ${wickBreak.dir === 'up' ? 'above high' : 'below low'}`);
+  if (candleMicro?.coil) conf.push(candleMicro.nr7 ? 'NR7 compression' : 'inside bar coil');
 
   let state = 'wait';
   let bias = dir;
   let reason = '';
-  let zone = fvg ? { lo: fvg.lo, hi: fvg.hi, kind: fvg.kind } : { lo: valueLo, hi: valueHi, kind: 'value' };
+  let zone = inOb
+    ? { lo: orderBlock.lo, hi: orderBlock.hi, kind: `${orderBlock.kind} OB` }
+    : fvg
+      ? { lo: fvg.lo, hi: fvg.hi, kind: fvg.kind }
+      : { lo: valueLo, hi: valueHi, kind: 'value' };
 
   const rangeSlice = candles.slice(-50);
   const rangeHi = Math.max(...rangeSlice.map(k => k.high));
@@ -213,7 +624,7 @@ export function analyzePriceAction(candles, opts = {}) {
       reason = `${bullSweep ? 'Liquidity sweep' : bullEngulf ? 'Bullish engulfing' : bullPin ? 'Rejection wick' : closeBackAbove ? 'Close back above value' : 'Bullish trigger'} at a pullback — long while above ${Math.min(c.low, e20 - atr * 0.2).toFixed(pip)}.`;
     } else if (nearValue) {
       state = 'armed';
-      reason = `Pullback into demand — wait for a bullish close back above ${e20.toFixed(pip)}.`;
+      reason = `Pullback into ${inOb ? 'demand OB' : inFvg ? 'demand FVG' : 'demand'} — wait for a bullish close back above ${e20.toFixed(pip)}.`;
     } else {
       state = 'wait';
       reason = `Uptrend, but ${extAbs.toFixed(1)} ATR above value — wait for a pullback to ${e20.toFixed(pip)}.`;
@@ -231,7 +642,7 @@ export function analyzePriceAction(candles, opts = {}) {
       reason = `${bearSweep ? 'Liquidity sweep' : bearEngulf ? 'Bearish engulfing' : bearPin ? 'Rejection wick' : closeBackBelow ? 'Close back below value' : 'Bearish trigger'} at a pullback — short while below ${Math.max(c.high, e20 + atr * 0.2).toFixed(pip)}.`;
     } else if (nearValue) {
       state = 'armed';
-      reason = `Pullback into supply — wait for a bearish close back below ${e20.toFixed(pip)}.`;
+      reason = `Pullback into ${inOb ? 'supply OB' : inFvg ? 'supply FVG' : 'supply'} — wait for a bearish close back below ${e20.toFixed(pip)}.`;
     } else {
       state = 'wait';
       reason = `Downtrend, but ${extAbs.toFixed(1)} ATR below value — wait for a pullback to ${e20.toFixed(pip)}.`;
@@ -301,14 +712,29 @@ export function analyzePriceAction(candles, opts = {}) {
     if ((bias === 'up' && macdBull && emaSlopeUp) || (bias === 'down' && macdBear && emaSlopeDown)) quality += 5;
     if (isNum(efficiencyVal) && efficiencyVal >= 0.3) quality += 4;
     if (isNum(rsi) && ((bias === 'up' && rsi >= 40 && rsi <= 72) || (bias === 'down' && rsi >= 28 && rsi <= 60))) quality += 5;
+    if (alignment === 'aligned') quality += 4;
+    if (alignment === 'counter') quality -= 6;
+    if (inOb || inFvg) quality += 4;
+    if (dealingRange?.biasFit === 'favorable') quality += 3;
+    if (dealingRange?.biasFit === 'extended') quality -= 5;
+    if ((bias === 'up' && candleMicro?.orderflow === 'bullish') || (bias === 'down' && candleMicro?.orderflow === 'bearish')) quality += 3;
     if (isNum(adxVal) && adxVal < 15 && structure !== 'range') quality -= 8;
     if (state === 'confirmed' && extAbs > 1.4) quality -= 10;
   } else if (state === 'armed') {
     if (adxTrend) quality += 5;
     if (bullSweep || bearSweep) quality += 6;
-    if (bbSqueeze) quality += 4;
+    if (bbSqueeze || candleMicro?.coil) quality += 4;
+    if (inOb || inFvg) quality += 4;
   }
   quality = clamp(Math.round(quality), 0, 96);
+
+  // Market phase classification combining structure, dealing range & compression.
+  let phase = nearValue ? 'pullback' : extAbs > 1.5 ? 'extended' : 'trend';
+  if (candleMicro?.coil || bbSqueeze) phase = 'compression';
+  else if (structure === 'up' && state === 'confirmed' && dealingRange?.zone === 'discount') phase = 'accumulation';
+  else if (structure === 'up' && !nearValue && extAbs <= 1.5) phase = 'markup';
+  else if (structure === 'down' && state === 'confirmed' && dealingRange?.zone === 'premium') phase = 'distribution';
+  else if (structure === 'down' && !nearValue && extAbs <= 1.5) phase = 'markdown';
 
   // ATR-calibrated strategy recommendation for Touch / No Touch
   const atrPct = px > 0 ? (atr / px) * 100 : 0.25;
@@ -344,14 +770,32 @@ export function analyzePriceAction(candles, opts = {}) {
     };
   }
 
+  const micro = {
+    internalStructure,
+    swingStructure: structure,
+    alignment,
+    internalBos,
+    internalChoch,
+    wickBreak,
+    orderBlock,
+    fvg,
+    dealingRange,
+    liquidityPools,
+    candle: candleMicro,
+    inFvg,
+    inOb,
+  };
+
   return {
-    state, bias, structure, phase: nearValue ? 'pullback' : extAbs > 1.5 ? 'extended' : 'trend',
+    state, bias, structure, internalStructure, alignment, phase,
     regime, quality, reason, confirmations: conf, extension: +ext.toFixed(2), atr, ema20: e20, ema50: e50, rsi,
     adx: adxVal, pdi: pdiVal, mdi: mdiVal, efficiency: efficiencyVal, macdHist, bbSqueeze, sweep,
     swingHigh: sh?.price ?? null, swingLow: sl?.price ?? null,
     supportLevel, resistanceLevel,
     swings: labelSwings(highs, lows),
-    zone, fvg, entry, stop, target, bos, choch, atSupport, atResistance,
+    zone, fvg, orderBlock, dealingRange, liquidityPools,
+    entry, stop, target, bos, choch, wickBreak, atSupport, atResistance,
+    micro,
     strategy,
     price: px,
   };

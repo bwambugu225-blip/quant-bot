@@ -82,7 +82,7 @@ export class PineAutomation {
     this.lastTrade = null;
   }
 
-  scan({ candles, symbol, timeframeId, decimals, lastPrice, analysis }) {
+  scan({ candles, symbol, symbolInfo, timeframeId, decimals, lastPrice, analysis }) {
     if (!this.armed) return { ok: false, reason: 'disarmed' };
     if (!this.broker?.state?.auth) return { ok: false, reason: 'broker-not-connected' };
 
@@ -190,6 +190,10 @@ export class PineAutomation {
         duration: plan.chosen.duration,
         unit: plan.chosen.unit,
         symbol,
+        spot: Number(lastPrice),
+        direction,
+        decimals,
+        market: symbolInfo?.market || analysis?.market || null,
         source: 'pine',
         signal: { side: entry.side, bar: entry.bar, id: entry.id, script: this.config.name },
         prob: plan.chosen.prob,

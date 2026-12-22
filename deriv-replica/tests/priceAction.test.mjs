@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzePriceAction, findSwings, findFVG, labelSwings } from '../src/lib/priceAction.js';
+import {
+  analyzePriceAction, findSwings, findFVG, labelSwings,
+  findOrderBlock, findLiquidityPools, analyzeDealingRange, analyzeCandleMicro,
+} from '../src/lib/priceAction.js';
 
 const bar = (i, open, close, wick = 0.12) => ({
   epoch: i, open, close, high: Math.max(open, close) + wick, low: Math.min(open, close) - wick,
@@ -108,4 +111,103 @@ test('break and change-of-character events carry a chart-ready level', () => {
     assert.ok(Number.isFinite(pa.choch.level));
     assert.ok(pa.choch.dir === 'up' || pa.choch.dir === 'down');
   }
+});
+
+test('findFVG tracks mitigation and skips fully filled imbalances', () => {
+  const unfilled = [
+    { epoch: 0, open: 100, close: 102, high: 103.0, low: 99.8, volume: 1 },
+    { epoch: 1, open: 102, close: 104, high: 104.5, low: 101.5, volume: 1 },
+    { epoch: 2, open: 104, close: 105, high: 105.2, low: 102.5, volume: 1 },
+    { epoch: 3, open: 105, close: 110, high: 111, low: 106, volume: 1 },
+    { epoch: 4, open: 110, close: 112, high: 113, low: 109, volume: 1 },
+  ];
+  const f1 = findFVG(unfilled, 'up');
+  assert.ok(f1);
+  assert.equal(f1.mitigated, false);
+  assert.equal(f1.fillPct, 0);
+  assert.equal(f1.mid, (f1.lo + f1.hi) / 2);
+
+  const partial = [...unfilled, { epoch: 5, open: 112, close: 110, high: 112.5, low: 107.5, volume: 1 }];
+  const f2 = findFVG(partial, 'up');
+  assert.ok(f2);
+  assert.equal(f2.tapped, true);
+  assert.ok(f2.fillPct > 0 && f2.fillPct < 1);
+
+  const filled = [...unfilled, { epoch: 5, open: 112, close: 104, high: 112.5, low: 102.5, volume: 1 }];
+  assert.equal(findFVG(filled, 'up'), null);
+  const kept = findFVG(filled, 'up', 80, { includeMitigated: true });
+  assert.ok(kept);
+  assert.equal(kept.mitigated, true);
+  assert.equal(kept.fillPct, 1);
+});
+
+test('findOrderBlock locates an unmitigated demand base prior to impulse', () => {
+  const tape = [
+    bar(0, 100, 101),
+    bar(1, 101, 102),
+    bar(2, 102, 101.2), // opposing bearish base candle
+    { epoch: 3, open: 101.2, close: 105.5, high: 106, low: 101.1, volume: 1 }, // strong impulse
+    { epoch: 4, open: 105.5, close: 107, high: 107.4, low: 105.2, volume: 1 },
+    { epoch: 5, open: 107, close: 106.4, high: 107.2, low: 106.0, volume: 1 },
+  ];
+  const ob = findOrderBlock(tape, 1.5, 'up');
+  assert.ok(ob);
+  assert.equal(ob.kind, 'demand');
+  assert.equal(ob.i, 2);
+  assert.equal(ob.mitigated, false);
+  assert.ok(ob.displacementAtr >= 1.15);
+});
+
+test('findLiquidityPools detects equal highs and equal lows', () => {
+  const tape = Array.from({ length: 20 }, (_, i) => bar(i, 100, 100.2));
+  const pools = findLiquidityPools(
+    tape,
+    [{ i: 3, price: 105.0 }, { i: 10, price: 105.1 }],
+    [{ i: 6, price: 95.0 }, { i: 14, price: 95.05 }],
+    1.0,
+  );
+  assert.equal(pools.eqh.length, 1);
+  assert.equal(pools.eqh[0].label, 'EQH');
+  assert.equal(pools.eqh[0].touches, 2);
+  assert.equal(pools.eql.length, 1);
+  assert.equal(pools.eql[0].label, 'EQL');
+});
+
+test('analyzeDealingRange classifies discount, equilibrium, premium and OTE', () => {
+  const tape = [bar(0, 100, 102), { epoch: 1, open: 102, close: 110, high: 110, low: 100, volume: 1 }];
+  const disc = analyzeDealingRange(tape, [{ i: 1, price: 110 }], [{ i: 0, price: 100 }], 103, 'up');
+  assert.equal(disc.zone, 'discount');
+  assert.equal(disc.inOte.bull, true);
+  assert.equal(disc.biasFit, 'favorable');
+
+  const eq = analyzeDealingRange(tape, [{ i: 1, price: 110 }], [{ i: 0, price: 100 }], 105, 'up');
+  assert.equal(eq.zone, 'equilibrium');
+
+  const prem = analyzeDealingRange(tape, [{ i: 1, price: 110 }], [{ i: 0, price: 100 }], 109, 'up');
+  assert.equal(prem.zone, 'premium');
+  assert.equal(prem.biasFit, 'extended');
+});
+
+test('analyzeCandleMicro reads close strength, streak and inside bar coil', () => {
+  const tape = [
+    bar(0, 100, 101),
+    bar(1, 101, 102),
+    { epoch: 2, open: 102, close: 104, high: 105, low: 101, volume: 1 },
+    { epoch: 3, open: 102.5, close: 103.5, high: 103.8, low: 102.2, volume: 1 },
+  ];
+  const m = analyzeCandleMicro(tape, 1.5);
+  assert.equal(m.insideBar, true);
+  assert.equal(m.coil, true);
+  assert.equal(m.impulseStreak, 4);
+  assert.ok(m.closeStrength > 0.5);
+});
+
+test('analyzePriceAction exposes dual-scale structure and micro metadata', () => {
+  const pa = analyzePriceAction(trendPullback(), { pip: 2 });
+  assert.ok(pa.micro);
+  assert.ok(['up', 'down', 'range'].includes(pa.internalStructure));
+  assert.ok(['aligned', 'pullback', 'counter', 'ranging'].includes(pa.alignment));
+  assert.ok(pa.dealingRange && Number.isFinite(pa.dealingRange.eq));
+  assert.ok(pa.liquidityPools && Array.isArray(pa.liquidityPools.eqh));
+  assert.ok(pa.micro.candle && Number.isFinite(pa.micro.candle.displacementAtr));
 });

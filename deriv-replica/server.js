@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { handleQuantRequest } from './server/quantRoute.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -10,6 +11,8 @@ const isProd = process.env.NODE_ENV === 'production';
 
 async function createApp() {
   const app = express();
+
+  app.post('/api/quant', express.json({ limit: '512kb' }), handleQuantRequest);
 
   if (isProd) {
     const dist = path.join(__dirname, 'dist');

@@ -65,7 +65,8 @@ export function computePulse({ candles, prices = [], pip = 2, digitWindow = 300 
   const momentumRaw = clamp(((rsiVal - 50) / 22) * 0.65 + (hist / atr) * 1.4, -1, 1);
 
   const setup = analyzePriceAction(closed, { pip });
-  const dir = setup.bias === 'bullish' ? 1 : setup.bias === 'bearish' ? -1 : 0;
+  const dir = setup.bias === 'up' || setup.bias === 'bullish' ? 1
+    : setup.bias === 'down' || setup.bias === 'bearish' ? -1 : 0;
   const quality = clamp((setup.quality || 0) / 100, 0, 1);
   const stateWeight = setup.state === 'confirmed' ? 1 : setup.state === 'armed' ? 0.7 : 0.35;
   const structureRaw = dir * (0.45 + 0.55 * quality) * stateWeight;

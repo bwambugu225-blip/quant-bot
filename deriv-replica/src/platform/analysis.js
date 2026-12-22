@@ -66,11 +66,23 @@ function scoreMomentum(candles, snap) {
 
 function scoreStructure(pa, marks) {
   let s = 0;
-  if (pa?.bias === 'bullish') s += 0.4;
-  if (pa?.bias === 'bearish') s -= 0.4;
-  if (pa?.state === 'confirmed') s += pa.bias === 'bearish' ? -0.2 : 0.2;
+  const paUp = pa?.bias === 'up' || pa?.bias === 'bullish';
+  const paDown = pa?.bias === 'down' || pa?.bias === 'bearish';
+  if (paUp) s += 0.4;
+  if (paDown) s -= 0.4;
+  if (pa?.state === 'confirmed') {
+    if (paDown) s -= 0.2;
+    else if (paUp) s += 0.2;
+  }
   if (pa?.bos) s += pa.bos.dir === 'up' ? 0.2 : -0.2;
   if (pa?.choch) s += pa.choch.dir === 'up' ? 0.2 : -0.2;
+  if (pa?.alignment === 'aligned') {
+    if (paUp) s += 0.12;
+    else if (paDown) s -= 0.12;
+  } else if (pa?.alignment === 'counter') {
+    if (paUp) s -= 0.1;
+    else if (paDown) s += 0.1;
+  }
   const recent = (marks || []).slice(-6);
   const hh = recent.filter(m => m.label === 'HH').length;
   const hl = recent.filter(m => m.label === 'HL').length;
@@ -82,24 +94,41 @@ function scoreStructure(pa, marks) {
 }
 
 function scoreVolume(candles, snap) {
+  const recent = candles.slice(-20);
+  const vols = recent.map(c => Number(c.volume) || 0);
+  const hasVariance = vols.some(v => v !== vols[0]) && vols.some(v => v > 0);
+  if (!hasVariance) {
+    return { score: 0, label: 'Flat', synthetic: true };
+  }
   let s = 0;
   const obv = obvSeries(candles);
   const obvSlope = slope(obv, 8);
   if (isNum(obvSlope)) s += clamp(obvSlope / 10, -0.4, 0.4);
   if (isNum(snap.cmf)) s += clamp(snap.cmf * 2, -0.3, 0.3);
   if (isNum(snap.mfi)) s += clamp((snap.mfi - 50) / 80, -0.3, 0.3);
-  return { score: clamp(s, -1, 1), label: s > 0.2 ? 'Accumulation' : s < -0.2 ? 'Distribution' : 'Balanced' };
+  return { score: clamp(s, -1, 1), label: s > 0.2 ? 'Accumulation' : s < -0.2 ? 'Distribution' : 'Balanced', synthetic: false };
 }
 
 function volatilityRegime(candles, snap) {
   const atrNow = snap.atr;
-  if (!isNum(atrNow)) return { score: 0, label: 'Unknown', percentile: null, atrPct: null };
+  if (!isNum(atrNow)) return { score: 0, label: 'Unknown', percentile: null, atrPct: null, squeeze: false };
   const atrS = atrSeries(candles, 14).filter(isNum);
   const recent = atrS.slice(-120);
   const rank = recent.length ? recent.filter(v => v <= atrNow).length / recent.length : 0.5;
   const atrPct = snap.price > 0 ? (atrNow / snap.price) * 100 : null;
+  let squeeze = false;
+  const bb = bollingerSeries(candles.map(c => c.close), 20, 2);
+  const bbMid = bb.mid || bb.middle || [];
+  const widths = bb.upper.map((u, i) => (isNum(u) && isNum(bb.lower[i]) && isNum(bbMid[i]) && bbMid[i] > 0
+    ? (u - bb.lower[i]) / bbMid[i]
+    : null)).filter(isNum).slice(-80);
+  if (widths.length >= 20) {
+    const wNow = widths[widths.length - 1];
+    const wRank = widths.filter(w => w <= wNow).length / widths.length;
+    squeeze = wRank < 0.2;
+  }
   const label = rank > 0.72 ? 'Expanding' : rank < 0.3 ? 'Compressed' : 'Normal';
-  return { score: 0, label, percentile: rank * 100, atrPct };
+  return { score: 0, label, percentile: rank * 100, atrPct, squeeze };
 }
 
 export function confluenceScore(candles, snap, pa, marks) {
@@ -108,7 +137,15 @@ export function confluenceScore(candles, snap, pa, marks) {
   const structure = scoreStructure(pa, marks);
   const volume = scoreVolume(candles, snap);
   const volatility = volatilityRegime(candles, snap);
-  const raw = trend.score * 0.34 + momentum.score * 0.26 + structure.score * 0.25 + volume.score * 0.15;
+  const adx = isNum(snap.adx?.adx) ? snap.adx.adx : null;
+  const trendStrength = adx == null ? 'Unknown' : adx >= 28 ? 'Strong' : adx >= 20 ? 'Developing' : 'Weak';
+  const rsi = isNum(snap.rsi) ? snap.rsi : null;
+  const exhaustion = rsi == null ? null : rsi >= 76 ? 'overbought' : rsi <= 24 ? 'oversold' : null;
+  const rawBase = volume.synthetic
+    ? trend.score * 0.40 + momentum.score * 0.30 + structure.score * 0.30
+    : trend.score * 0.34 + momentum.score * 0.26 + structure.score * 0.25 + volume.score * 0.15;
+  const adxScale = adx != null && adx < 16 ? 0.8 : adx != null && adx >= 25 ? 1.08 : 1;
+  const raw = clamp(rawBase * adxScale, -1, 1);
   const score = Math.round(clamp(50 + raw * 50, 0, 100));
   const bias = raw > 0.14 ? 'bullish' : raw < -0.14 ? 'bearish' : 'neutral';
   const grade = score >= 80 ? 'A+' : score >= 68 ? 'A' : score >= 55 ? 'B' : 'C';
@@ -119,12 +156,17 @@ export function confluenceScore(candles, snap, pa, marks) {
   if (momentum.score < -0.2) reasons.push('Momentum is fading across RSI and MACD.');
   if (structure.score > 0.2) reasons.push('Swing structure is making higher highs and higher lows.');
   if (structure.score < -0.2) reasons.push('Swing structure is making lower highs and lower lows.');
-  if (volatility.label === 'Compressed') reasons.push('Volatility is compressed; ranges may expand.');
+  if (adx != null && adx >= 25) reasons.push(`ADX ${adx.toFixed(0)} confirms active directional strength.`);
+  if (adx != null && adx < 18) reasons.push(`ADX ${adx.toFixed(0)} signals a choppy, weak-trend regime.`);
+  if (exhaustion === 'overbought') reasons.push(`RSI ${rsi.toFixed(0)} is extended — watch for pullback risk.`);
+  if (exhaustion === 'oversold') reasons.push(`RSI ${rsi.toFixed(0)} is oversold — watch for bounce risk.`);
+  if (volatility.squeeze) reasons.push('Bollinger squeeze detected; volatility expansion may follow.');
+  else if (volatility.label === 'Compressed') reasons.push('Volatility is compressed; ranges may expand.');
   if (volatility.label === 'Expanding') reasons.push('Volatility is expanding; expect wider swings.');
-  if (volume.label === 'Accumulation') reasons.push('Flow is accumulating.');
-  if (volume.label === 'Distribution') reasons.push('Flow is distributing.');
+  if (!volume.synthetic && volume.label === 'Accumulation') reasons.push('Flow is accumulating.');
+  if (!volume.synthetic && volume.label === 'Distribution') reasons.push('Flow is distributing.');
   if (!reasons.length) reasons.push('Factors are mixed; wait for a cleaner alignment.');
-  return { score, bias, grade, raw, trend, momentum, structure, volume, volatility, reasons };
+  return { score, bias, grade, raw, trend, momentum, structure, volume, volatility, adx, trendStrength, exhaustion, reasons };
 }
 
 function clusterLevels(levels, tolerance) {
@@ -238,39 +280,45 @@ export function detectPatterns(candles) {
     }
   }
   const seen = new Set();
-  return out.filter(p => {
-    const key = `${p.name}:${p.index}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(-6).reverse();
+  return out
+    .map(p => ({ ...p, ageBars: n - 1 - p.index }))
+    .filter(p => {
+      const key = `${p.name}:${p.index}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => a.ageBars - b.ageBars || b.strength - a.strength)
+    .slice(0, 6);
 }
 
 export function detectDivergences(candles, snap) {
   if (candles.length < 60) return [];
   const { highs, lows } = findSwings(candles, 3, 140);
-  const rsi = rsiSeries(candles.map(c => c.close), 14);
-  const macd = macdSeries(candles.map(c => c.close)).hist;
+  const closes = candles.map(c => c.close);
+  const rsi = rsiSeries(closes, 14);
+  const macd = macdSeries(closes).hist;
   const out = [];
-  const check = (swings, series, kind) => {
+  const check = (swings, series, kind, indicator) => {
     if (swings.length < 2) return;
     const b = swings[swings.length - 1];
     const a = swings[swings.length - 2];
+    if (b.i - a.i < 5) return;
     const va = series[a.i];
     const vb = series[b.i];
     if (!isNum(va) || !isNum(vb)) return;
     if (kind === 'high' && b.price > a.price && vb < va) {
-      out.push({ kind: 'bearish', indicator: 'RSI', price1: a.price, price2: b.price, value1: va, value2: vb, at: candles[b.i].timestamp });
+      out.push({ kind: 'bearish', indicator, price1: a.price, price2: b.price, value1: va, value2: vb, ageBars: candles.length - 1 - b.i, at: candles[b.i].timestamp });
     }
     if (kind === 'low' && b.price < a.price && vb > va) {
-      out.push({ kind: 'bullish', indicator: 'RSI', price1: a.price, price2: b.price, value1: va, value2: vb, at: candles[b.i].timestamp });
+      out.push({ kind: 'bullish', indicator, price1: a.price, price2: b.price, value1: va, value2: vb, ageBars: candles.length - 1 - b.i, at: candles[b.i].timestamp });
     }
   };
-  check(highs, rsi, 'high');
-  check(lows, rsi, 'low');
-  check(highs, macd, 'high');
-  check(lows, macd, 'low');
-  return out.slice(-4).reverse();
+  check(highs, rsi, 'high', 'RSI');
+  check(lows, rsi, 'low', 'RSI');
+  check(highs, macd, 'high', 'MACD');
+  check(lows, macd, 'low', 'MACD');
+  return out.sort((a, b) => a.ageBars - b.ageBars).slice(0, 4);
 }
 
 export function analyze(candles, opts = {}) {
