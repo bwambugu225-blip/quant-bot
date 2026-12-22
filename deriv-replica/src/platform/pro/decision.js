@@ -106,6 +106,8 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2 }) {
   if (c.volatility?.label === 'Expanding') confidence += 1;
   if (c.volatility?.label === 'Compressed') confidence -= 3;
   if (patterns.length) confidence += Math.min(4, patterns.length * 2);
+  if (analysis.pa?.state === 'wait') confidence -= 6;
+  else if (analysis.pa?.state === 'armed') confidence -= 2;
   if (conflict) confidence -= 12;
   if (!agg) confidence -= 4;
   confidence = Math.round(clamp(confidence, 0, 99));
@@ -255,7 +257,7 @@ function standAside(insights, reason, extra = {}) {
     rationale: [
       reason === 'warming-up' ? 'The chart needs at least 60 closed bars.' : null,
       reason === 'no-volatility' ? 'ATR has not produced a usable volatility estimate.' : null,
-      reason === 'no-plan' ? 'Touch / No Touch expiry clears the modelled edge gate at the current volatility.' : null,
+      reason === 'no-plan' ? 'No candidate clears the structure, confidence and edge gates at the current volatility.' : null,
       reason === 'thin-edge' ? 'The best candidate is below the required expected-value gate.' : null,
       reason === 'low-confidence' ? 'The confluence read is below the confidence floor.' : null,
     ].filter(Boolean),
@@ -297,7 +299,9 @@ export function buildProDecision({
   const candidates = [];
   const seen = new Set();
 
+  const structureState = analysis.pa?.state || 'wait';
   const addCandidate = (side, direction) => {
+    if (side === 'touch' && structureState === 'wait') return;
     const key = `${side}:${direction}`;
     if (seen.has(key)) return;
     seen.add(key);
