@@ -1,0 +1,451 @@
+// Broker bridge for the APEX workspace.
+//
+// Market data stays on the public `marketFeed` socket. This class owns only the
+// authenticated Deriv trading socket: login, account selection, balance,
+// Touch / No Touch proposals, buys and open-contract settlement.
+
+import { DerivClient, pickAccount, isDemoAccount } from '../../lib/derivClient.js';
+import { beginOAuth, ensureAccessToken, readOAuthSession, clearOAuthSession } from '../../lib/oauth.js';
+import { buildTouchProposal } from '../../lib/contracts.js';
+
+const TOKEN_KEY = 'deriv_token';
+const PROPOSAL_TIMEOUT = 10000;
+
+function readToken() {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+}
+function writeToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch { /* storage can be blocked */ }
+}
+
+function accountView(accounts) {
+  return (accounts || []).map(a => ({
+    id: a.account,
+    currency: a.currency || 'USD',
+    isDemo: isDemoAccount(a),
+    balance: Number(a.balance) || 0,
+  }));
+}
+
+export class DerivBroker {
+  constructor() {
+    this.handlers = new Set();
+    this.history = [];
+    this.positions = [];
+    this._lastOrder = null;
+    this._sending = false;
+    this._restoring = false;
+    this._proposalTimer = null;
+    this._buyTimer = null;
+    this._currencyCode = 'USD';
+    this._accounts = [];
+    this.state = {
+      status: 'idle',
+      loggedIn: false,
+      auth: false,
+      accountId: null,
+      accountType: 'demo',
+      currency: 'USD',
+      balance: 0,
+      accounts: [],
+      error: '',
+      lastOrder: null,
+      positions: [],
+    };
+    this.client = this._makeClient();
+  }
+
+  _makeClient() {
+    const client = new DerivClient();
+    // APEX already owns the public market socket. The broker only needs the
+    // authenticated trading socket and its balance stream.
+    client.connectMarket = () => {};
+    client.connectMarketAux = () => {};
+    client.on('message', msg => this._onMessage(msg));
+    client.on('authorized', event => this._onAuthorized(event));
+    client.on('accounts', accounts => {
+      this._accounts = accounts || [];
+      this._set({ accounts: accountView(this._accounts) });
+    });
+    client.on('log', entry => this._log(entry.t || String(entry), entry.k));
+    client.on('close', () => {
+      this._set({ auth: false, status: this.state.loggedIn ? 'reconnecting' : 'idle' });
+    });
+    client.on('market-error', () => {});
+    return client;
+  }
+
+  subscribe(fn) {
+    this.handlers.add(fn);
+    fn(this.state);
+    return () => this.handlers.delete(fn);
+  }
+
+  _emit(event, payload) {
+    for (const fn of this.handlers) {
+      try { fn(this.state, event, payload); } catch { /* a bad subscriber must not break the broker */ }
+    }
+  }
+
+  _set(patch, event = null) {
+    this.state = { ...this.state, ...patch, positions: this.positions };
+    this._emit(event, patch);
+  }
+
+  _log(text, kind = 'i') {
+    this.history = [{ t: text, k: kind, at: Date.now() }, ...this.history].slice(0, 120);
+    this._emit('log', { text, kind });
+  }
+
+  _currency() {
+    const acc = this._accounts.find(a => a.account === this.client.accountId);
+    return acc?.currency || this._currencyCode || 'USD';
+  }
+
+  // ── connection ──────────────────────────────────────────────────────────
+  async connectOAuth(mode = 'login') {
+    this._set({ status: 'connecting', error: '' });
+    await beginOAuth(mode);
+  }
+
+  async connectToken(token) {
+    const trimmed = String(token || '').trim();
+    if (!trimmed) throw new Error('Paste a Deriv API token first');
+    this._set({ status: 'connecting', error: '' });
+    try {
+      await this.client.authorize(trimmed, { authMode: 'pat' });
+      writeToken(trimmed);
+      this._set({ loggedIn: true, status: 'connected', error: '' });
+    } catch (err) {
+      this._set({ status: 'error', error: err.message || 'Could not connect to Deriv' });
+      throw err;
+    }
+  }
+
+  async restore() {
+    if (this._restoring || this.state.auth) return;
+    this._restoring = true;
+    try {
+      const session = readOAuthSession();
+      if (session?.access_token) {
+        try {
+          const token = await ensureAccessToken();
+          if (!token) return;
+          await this.client.authorize(token, { authMode: 'oauth', tokenProvider: ensureAccessToken });
+          this._set({ loggedIn: true, status: 'connected' });
+        } catch (err) {
+          this._set({ status: 'error', error: err.message || 'Could not restore the Deriv session' });
+        }
+        return;
+      }
+      const token = readToken();
+      if (token) {
+        try {
+          await this.client.authorize(token, { authMode: 'pat' });
+          this._set({ loggedIn: true, status: 'connected' });
+        } catch (err) {
+          this._set({ status: 'error', error: err.message || 'Could not restore the Deriv session' });
+        }
+      }
+    } finally {
+      this._restoring = false;
+    }
+  }
+
+  logout() {
+    this._clearProposalTimer();
+    this._sending = false;
+    try { this.client.close(); } catch { /* already closed */ }
+    clearOAuthSession();
+    writeToken('');
+    this._accounts = [];
+    this.positions = [];
+    this._lastOrder = null;
+    this.client = this._makeClient();
+    this.state = {
+      status: 'idle', loggedIn: false, auth: false, accountId: null,
+      accountType: 'demo', currency: 'USD', balance: 0, accounts: [],
+      error: '', lastOrder: null, positions: [],
+    };
+    this._log('Disconnected from Deriv', 'i');
+    this._emit('logout');
+  }
+
+  async switchAccount(id) {
+    try {
+      await this.client.switchAccount(id);
+      this._set({ error: '' });
+    } catch (err) {
+      this._set({ error: err.message });
+      throw err;
+    }
+  }
+
+  async switchAccountType(type) {
+    const account = pickAccount(this._accounts, type);
+    if (!account) throw new Error(`No ${type} account is available on this login`);
+    await this.switchAccount(account.account);
+  }
+
+  async topUpDemo(amount) {
+    const balance = await this.client.topUpDemo(amount);
+    this._set({ balance });
+    return balance;
+  }
+
+  _onAuthorized(event) {
+    this._currencyCode = this._currency();
+    const accountChanged = !!(this.state.accountId && event.accountId && event.accountId !== this.state.accountId);
+    if (accountChanged) {
+      this.positions = [];
+      this._lastOrder = null;
+    }
+    this._set({
+      status: 'connected',
+      loggedIn: true,
+      auth: true,
+      accountId: event.accountId || this.client.accountId,
+      accountType: event.accountType || this.client.accountType,
+      balance: Number(event.balance ?? this.client.balance) || 0,
+      currency: this._currency(),
+      accounts: accountView(this._accounts),
+      lastOrder: this._lastOrder,
+      error: '',
+    }, 'authorized');
+    this._log(`Connected ${event.accountId} (${event.accountType})`, 's');
+    for (const position of this.openPositions()) {
+      this.client.send({ proposal_open_contract: 1, contract_id: position.id, subscribe: 1 });
+    }
+  }
+
+  // ── quotes and orders ───────────────────────────────────────────────────
+  quoteTouch(fields) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let id = null;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Quote timed out'));
+      }, PROPOSAL_TIMEOUT);
+      timer.unref?.();
+      id = this.client.requestProposal({
+        amount: 1,
+        basis: 'stake',
+        currency: this.state.currency || 'USD',
+        ...fields,
+      }, msg => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(msg.error.message || msg.error.code || 'Proposal rejected'));
+        else resolve(msg.proposal);
+      });
+      if (id == null) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Trading socket is not open'));
+      }
+    });
+  }
+
+  placeTouch({ side, barrier, stake, duration, unit, symbol, source = 'manual', signal = null, prob = null, minEdge = null }) {
+    if (!this.state.auth) throw new Error('Connect a Deriv account first');
+    if (this._sending) throw new Error('A proposal is already in flight');
+    const currency = this.state.currency || 'USD';
+    const raw = buildTouchProposal({ side, barrier, stake, duration, unit, symbol, currency });
+    this._lastOrder = {
+      ...raw,
+      side,
+      barrier: Number(barrier),
+      symbol,
+      duration: raw.duration,
+      unit: raw.duration_unit,
+      source,
+      signal,
+      prob,
+      minEdge,
+      placedAt: Date.now(),
+    };
+    this._sending = true;
+    this._set({ status: 'trading', lastOrder: this._lastOrder, error: '' });
+    this._log(`Proposal ${raw.contract_type} ${raw.amount.toFixed(2)} ${currency} ${symbol} ${raw.duration}${raw.duration_unit} @ ${raw.barrier}`, 't');
+    const sent = this.client.send({ proposal: 1, ...raw });
+    if (!sent) {
+      this._sending = false;
+      this._set({ status: 'connected', error: 'Trading socket is not open' });
+      throw new Error('Trading socket is not open');
+    }
+    this._clearProposalTimer();
+    this._proposalTimer = setTimeout(() => {
+      if (!this._sending) return;
+      this._sending = false;
+      this._set({ status: 'connected', error: 'Proposal timed out' });
+      this._log('Proposal timed out', 'e');
+    }, PROPOSAL_TIMEOUT);
+    this._proposalTimer.unref?.();
+    return this._lastOrder;
+  }
+
+  _clearProposalTimer() {
+    if (this._proposalTimer) {
+      clearTimeout(this._proposalTimer);
+      this._proposalTimer = null;
+    }
+    if (this._buyTimer) {
+      clearTimeout(this._buyTimer);
+      this._buyTimer = null;
+    }
+  }
+
+  _onMessage(msg) {
+    if (!msg || msg.msg_type === 'ping' || msg.msg_type === 'pong') return;
+    if (msg.msg_type === 'balance' && msg.balance) {
+      const balance = Number(msg.balance.balance) || 0;
+      this.client.balance = balance;
+      this._set({ balance, currency: msg.balance.currency || this.state.currency });
+      return;
+    }
+    if (msg.msg_type === 'proposal') return this._onProposal(msg);
+    if (msg.msg_type === 'buy') return this._onBuy(msg);
+    if (msg.msg_type === 'proposal_open_contract') return this._onContract(msg.proposal_open_contract);
+    if (msg.msg_type === 'sell') return this._onSell(msg);
+    if (msg.msg_type === 'error') {
+      const text = msg.error?.message || msg.error?.code || 'Deriv error';
+      this._log(text, 'e');
+      this._set({ error: text, status: this.state.auth ? 'connected' : 'error' });
+    }
+  }
+
+  _onProposal(msg) {
+    this._clearProposalTimer();
+    this._sending = false;
+    if (msg.error || !msg.proposal) {
+      const text = msg.error?.message || 'Proposal rejected';
+      this._set({ status: 'connected', error: text });
+      this._log(`Proposal rejected: ${text}`, 'e');
+      this._emit('proposal-error', { message: text, order: this._lastOrder });
+      return;
+    }
+    const p = msg.proposal;
+    const ask = Number(p.ask_price) || 0;
+    const payout = Number(p.payout) || 0;
+    const order = {
+      ...this._lastOrder,
+      proposalId: p.id,
+      askPrice: ask,
+      payout,
+      multiple: ask > 0 ? payout / ask : null,
+    };
+    this._lastOrder = order;
+    this._set({ lastOrder: order, status: 'trading' });
+    this._emit('quote', order);
+
+    if (Number.isFinite(+order.prob) && Number.isFinite(+order.minEdge) && order.multiple != null) {
+      const ev = +order.prob * order.multiple - 1;
+      if (ev < +order.minEdge) {
+        const text = `Quote edge ${(ev * 100).toFixed(1)}% is below the ${(+order.minEdge * 100).toFixed(0)}% gate`;
+        this._set({ status: 'connected', error: text });
+        this._log(text, 'w');
+        this._emit('proposal-error', { message: text, order });
+        return;
+      }
+    }
+
+    this._sending = true;
+    this._buyTimer = setTimeout(() => {
+      if (!this._sending) return;
+      this._sending = false;
+      this._set({ status: 'connected', error: 'Buy response timed out' });
+      this._log('Buy response timed out', 'e');
+    }, PROPOSAL_TIMEOUT);
+    this._buyTimer.unref?.();
+    try {
+      this.client.buy(p.id, p.ask_price);
+    } catch (err) {
+      this._clearProposalTimer();
+      this._sending = false;
+      const text = err.message || 'Could not send the buy';
+      this._set({ status: 'connected', error: text });
+      this._log(`Buy failed: ${text}`, 'e');
+    }
+  }
+
+  _onBuy(msg) {
+    this._clearProposalTimer();
+    this._sending = false;
+    if (msg.error || !msg.buy) {
+      const text = msg.error?.message || 'Buy rejected';
+      this._set({ status: 'connected', error: text });
+      this._log(`Buy rejected: ${text}`, 'e');
+      this._emit('buy-error', { message: text, order: this._lastOrder });
+      return;
+    }
+    const b = msg.buy;
+    const order = this._lastOrder || {};
+    const position = {
+      id: b.contract_id,
+      contractType: b.contract_type || order.contract_type || 'ONETOUCH',
+      symbol: order.symbol || b.underlying_symbol || '',
+      side: order.side || '',
+      barrier: order.barrier ?? null,
+      stake: Number(b.buy_price) || Number(order.amount) || 0,
+      payout: Number(order.payout) || null,
+      duration: order.duration ?? null,
+      unit: order.unit ?? null,
+      source: order.source || 'manual',
+      signal: order.signal || null,
+      status: 'open',
+      profit: 0,
+      openedAt: Date.now(),
+      closedAt: null,
+      exitSpot: null,
+    };
+    this.positions = [position, ...this.positions].slice(0, 40);
+    this._set({ status: 'connected', error: '' }, 'bought');
+    this._log(`Bought #${b.contract_id} ${position.contractType} on ${position.symbol}`, 's');
+    if (!this.client.send({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 })) {
+      this._log(`Could not subscribe to #${b.contract_id}; settlement will not update`, 'w');
+    }
+  }
+
+  _onContract(c) {
+    if (!c || !c.contract_id) return;
+    const index = this.positions.findIndex(p => p.id === c.contract_id);
+    if (index < 0) return;
+    const current = this.positions[index];
+    const closed = c.status === 'won' || c.status === 'lost' || c.is_sold === 1;
+    const next = {
+      ...current,
+      profit: Number(c.profit) || 0,
+      status: closed ? (c.status || 'closed') : 'open',
+      exitSpot: c.exit_tick ?? c.exit_spot ?? current.exitSpot,
+      closedAt: closed ? Date.now() : current.closedAt,
+    };
+    this.positions = this.positions.map((p, i) => (i === index ? next : p));
+    if (closed) {
+      this._set({ status: 'connected', error: '' }, 'settled');
+      this._log(`Settled #${c.contract_id}: ${next.status} ${next.profit >= 0 ? '+' : ''}${next.profit.toFixed(2)}`, next.profit >= 0 ? 's' : 'w');
+    } else {
+      this._set({}, 'contract');
+    }
+  }
+
+  _onSell(msg) {
+    if (msg.error) this._log(`Close rejected: ${msg.error.message}`, 'e');
+    else this._log(`Close sent #${msg.sell?.contract_id || ''}`, 'i');
+  }
+
+  openPositions() {
+    return this.positions.filter(p => p.status === 'open');
+  }
+
+  dispose() {
+    this._clearProposalTimer();
+    try { this.client.close(); } catch { /* already closed */ }
+    this.handlers.clear();
+  }
+}

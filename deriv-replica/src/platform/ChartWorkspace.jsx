@@ -13,13 +13,28 @@ import IndicatorModal from './components/IndicatorModal.jsx';
 import SymbolSearch from './components/SymbolSearch.jsx';
 import AiToolsModal from './components/AiToolsModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
+import BrokerModal from './components/BrokerModal.jsx';
+import PineModal from './components/PineModal.jsx';
 import Toast from './components/Toast.jsx';
+import { useBroker } from './broker/useBroker.js';
+import { usePineAutomation } from './pine/usePineAutomation.js';
 
 export default function ChartWorkspace() {
   const d = useMarketData();
+  const broker = useBroker();
+  const automation = usePineAutomation(broker.broker, {
+    candles: d.bars,
+    symbol: d.symbol,
+    timeframeId: d.timeframeId,
+    decimals: d.decimals,
+    lastPrice: d.lastPrice,
+    analysis: d.analysis,
+  });
   const [symbolsOpen, setSymbolsOpen] = React.useState(false);
   const [indicatorsOpen, setIndicatorsOpen] = React.useState(false);
   const [aiOpen, setAiOpen] = React.useState(false);
+  const [brokerOpen, setBrokerOpen] = React.useState(false);
+  const [pineOpen, setPineOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
   const [drawTool, setDrawTool] = React.useState('cursor');
@@ -132,6 +147,10 @@ export default function ChartWorkspace() {
         indicatorCount={indicatorCount}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onOpenAi={() => setAiOpen(true)}
+        onOpenBroker={() => setBrokerOpen(true)}
+        onOpenPine={() => setPineOpen(true)}
+        brokerState={broker.state}
+        pineArmed={automation.armed}
         onOpenSymbols={() => setSymbolsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onScreenshot={handleScreenshot}
@@ -265,6 +284,28 @@ export default function ChartWorkspace() {
         onClear={d.clearDrawings}
         analysis={d.analysis}
         symbolInfo={d.symbolInfo}
+      />
+      <BrokerModal
+        open={brokerOpen}
+        onClose={() => setBrokerOpen(false)}
+        broker={broker}
+        symbolInfo={d.symbolInfo}
+        lastPrice={d.lastPrice}
+        decimals={d.decimals}
+        timeframeId={d.timeframeId}
+        analysis={d.analysis}
+      />
+      <PineModal
+        open={pineOpen}
+        onClose={() => setPineOpen(false)}
+        candles={d.bars}
+        symbolInfo={d.symbolInfo}
+        timeframeId={d.timeframeId}
+        decimals={d.decimals}
+        lastPrice={d.lastPrice}
+        analysis={d.analysis}
+        broker={broker}
+        automation={automation}
       />
       <SettingsModal
         open={settingsOpen}

@@ -16,7 +16,7 @@
 <script>
   // This is the OAuth redirect URI registered on the Deriv app. The PKCE
   // verifier and state live in this origin's localStorage, so the exchange must
-  // run here; the SPA then reads the stored session when it loads at /trader.
+  // run here; the SPA then reads the stored session when it loads at /.
   //
   // Fragments can arrive instead of a query (implicit/error responses), so both
   // are forwarded to the SPA's /callback route.

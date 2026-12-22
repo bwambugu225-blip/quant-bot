@@ -2,6 +2,34 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles.css';
 import App from './App.jsx';
+import { completeOAuth, describeOAuthError } from './lib/oauth.js';
+
+function Root() {
+  const isCallback = window.location.pathname.replace(/\/+$/, '') === '/callback';
+  const [phase, setPhase] = React.useState(isCallback ? 'callback' : 'app');
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    if (phase !== 'callback') return;
+    completeOAuth(window.location.search)
+      .then(() => {
+        window.history.replaceState({}, '', '/');
+        setPhase('app');
+      })
+      .catch(err => setError(describeOAuthError(err)));
+  }, [phase]);
+
+  if (phase === 'callback') {
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24, background: '#f5f7fb', color: '#0f172a', fontFamily: 'Inter, system-ui, sans-serif' }}>
+        <div style={{ textAlign: 'center', maxWidth: 440 }}>
+          {error ? <p style={{ color: '#b42318' }}>{error}</p> : <p>Completing your Deriv login…</p>}
+        </div>
+      </div>
+    );
+  }
+  return <App />;
+}
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -47,7 +75,7 @@ class ErrorBoundary extends React.Component {
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <Root />
     </ErrorBoundary>
   </React.StrictMode>,
 );
