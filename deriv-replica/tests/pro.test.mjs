@@ -8,6 +8,7 @@ import {
   directionFor,
 } from '../src/platform/pro/decision.js';
 import { ProAutotrader } from '../src/platform/pro/autotrader.js';
+import { rankScans, scanMarkets, scanUniverse } from '../src/platform/pro/scanner.js';
 
 function candles(n = 240, drift = 0.12) {
   return Array.from({ length: n }, (_, i) => {
@@ -222,4 +223,109 @@ test('Pro autotrader halts after consecutive losses and refuses real money witho
   const real = brokerStub({ state: { accountType: 'real' } });
   const controller = new ProAutotrader(real.broker);
   assert.throws(() => controller.arm({ allowReal: false }), /Real-money/);
+});
+
+
+test('Pro scanner covers every open market and ranks the first edges', async () => {
+  const data = candles(240, 0.12);
+  const feed = {
+    getCandles: async symbol => (symbol === 'CLOSED' ? [] : data),
+  };
+  const symbols = [
+    { symbol: 'SLOW', name: 'Slow market', decimals: 2, open: true, market: 'forex' },
+    { symbol: 'R_75', name: 'Volatility 75', decimals: 2, open: true, market: 'synthetic_index' },
+    { symbol: 'CLOSED', name: 'Closed market', decimals: 2, open: false, market: 'synthetic_index' },
+  ];
+  const progress = [];
+  const result = await scanMarkets({
+    feed,
+    symbols,
+    timeframeId: '5m',
+    count: 240,
+    minConfidence: 0,
+    minEdge: 0,
+    gapMs: 0,
+    onProgress: p => progress.push(p),
+  });
+  assert.equal(result.total, 2);
+  assert.equal(result.scanned, 2);
+  assert.ok(result.qualified >= 1);
+  assert.ok(result.best);
+  assert.equal(result.first.symbol, 'R_75');
+  assert.equal(result.best.symbol, 'R_75');
+  assert.ok(progress.length >= 2);
+  assert.equal(progress[progress.length - 1].qualified, result.qualified);
+  assert.deepEqual(scanUniverse(symbols).map(s => s.symbol), ['R_75', 'SLOW']);
+});
+
+test('Pro scanner ranking prefers confidence then EV', () => {
+  const rows = [
+    { symbol: 'A', confidence: 70, ev: 0.12, decision: { action: 'trade', candidates: [{ score: 10 }] } },
+    { symbol: 'B', confidence: 80, ev: 0.04, decision: { action: 'trade', candidates: [{ score: 20 }] } },
+    { symbol: 'C', confidence: 80, ev: 0.09, decision: { action: 'trade', candidates: [{ score: 5 }] } },
+    { symbol: 'D', confidence: 99, ev: 0.2, decision: { action: 'stand_aside' } },
+  ];
+  assert.deepEqual(rankScans(rows).map(r => r.symbol), ['C', 'B', 'A']);
+});
+
+test('Pro autotrader takes the first scan edge that clears its gates', () => {
+  const d = dataset(0.12);
+  const row = {
+    symbol: 'R_75',
+    decision: buildProDecision({
+      ...d,
+      symbolInfo: { symbol: 'R_75' },
+      decimals: 2,
+      timeframeId: '5m',
+      minConfidence: 0,
+      minEdge: 0,
+    }),
+    confidence: 90,
+    ev: 0.1,
+  };
+  const { broker, calls } = brokerStub();
+  const autotrader = new ProAutotrader(broker);
+  autotrader.arm({ minConfidence: 0, minEdge: 0, cooldownSec: 0 });
+  const result = autotrader.considerScan({ first: row, best: row, ranked: [row], scanned: 1, total: 1 });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].symbol, 'R_75');
+  assert.equal(calls[0].source, 'pro');
+});
+
+test('Pro autotrader skips a first edge below its confidence gate', () => {
+  const d = dataset(0.12);
+  const low = {
+    symbol: 'LOW',
+    decision: buildProDecision({
+      ...d,
+      symbolInfo: { symbol: 'LOW' },
+      decimals: 2,
+      timeframeId: '5m',
+      minConfidence: 0,
+      minEdge: 0,
+    }),
+    confidence: 40,
+    ev: 0.1,
+  };
+  const high = {
+    symbol: 'HIGH',
+    decision: buildProDecision({
+      ...d,
+      symbolInfo: { symbol: 'HIGH' },
+      decimals: 2,
+      timeframeId: '5m',
+      minConfidence: 0,
+      minEdge: 0,
+    }),
+    confidence: 90,
+    ev: 0.1,
+  };
+  low.decision = { ...low.decision, confidence: 40 };
+  const { broker, calls } = brokerStub();
+  const autotrader = new ProAutotrader(broker);
+  autotrader.arm({ minConfidence: 72, minEdge: 0.02, cooldownSec: 0 });
+  const result = autotrader.considerScan({ first: low, best: high, ranked: [high, low], scanned: 2, total: 2 });
+  assert.equal(result.ok, true);
+  assert.equal(calls[0].symbol, 'HIGH');
 });

@@ -28,6 +28,7 @@ export class ProAutotrader {
     this.trades = [];
     this.lastDecision = null;
     this.lastTrade = null;
+    this.lastScan = null;
     this.armedAt = 0;
     this.lastTradeAt = 0;
     this._lastScanAt = 0;
@@ -52,6 +53,7 @@ export class ProAutotrader {
     this.lastTradeAt = 0;
     this.lastDecision = null;
     this.lastTrade = null;
+    this.lastScan = null;
     this.trades = [];
     this._lastScanAt = 0;
     this._lastReason = '';
@@ -73,6 +75,7 @@ export class ProAutotrader {
     this.trades = [];
     this.lastDecision = null;
     this.lastTrade = null;
+    this.lastScan = null;
     this.armedAt = 0;
     this.lastTradeAt = 0;
     this._lastScanAt = 0;
@@ -102,16 +105,16 @@ export class ProAutotrader {
     };
   }
 
-  scan(input = {}) {
-    if (!this.armed) return { ok: false, reason: 'disarmed' };
+  _risk({ throttle = false } = {}) {
+    if (!this.armed) return 'disarmed';
     const broker = this.broker;
     if (!broker?.state?.auth) {
       this.disarm('Broker disconnected — autotrader halted');
-      return { ok: false, reason: 'broker-not-connected' };
+      return 'broker-not-connected';
     }
     if (broker.state.accountType === 'real' && !this.config.allowReal) {
       this.disarm('Real-money confirmation removed — autotrader halted');
-      return { ok: false, reason: 'real-not-confirmed' };
+      return 'real-not-confirmed';
     }
 
     const settled = (broker.state.positions || []).filter(p => p.closedAt && p.closedAt >= this.armedAt);
@@ -119,27 +122,90 @@ export class ProAutotrader {
     const lossCap = Math.abs(Number(this.config.maxSessionLoss) || 0) * (broker.state.accountType === 'real' ? 0.5 : 1);
     if (settled.length && pnl <= -lossCap) {
       this.disarm(`Session loss cap reached (${pnl.toFixed(2)}) — autotrader halted`);
-      return { ok: false, reason: 'loss-cap' };
+      return 'loss-cap';
     }
 
     const streakLimit = Math.max(1, Number(this.config.maxConsecutiveLosses) || 1);
     const streak = settled.slice(0, streakLimit);
     if (streak.length >= streakLimit && streak.every(p => Number(p.profit) < 0)) {
       this.disarm(`${streak.length} consecutive losses — autotrader halted`);
-      return { ok: false, reason: 'loss-streak' };
+      return 'loss-streak';
     }
 
-    if (broker.openPositions?.().length) return { ok: false, reason: 'position-open' };
+    if (broker.openPositions?.().length) return 'position-open';
     if (this.trades.length >= (Number(this.config.maxTrades) || 0)) {
       this.disarm(`Trade cap reached (${this.config.maxTrades}) — autotrader halted`);
-      return { ok: false, reason: 'trade-cap' };
+      return 'trade-cap';
     }
 
     const now = Date.now();
-    if (now - this._lastScanAt < 1500) return { ok: false, reason: 'throttled' };
-    this._lastScanAt = now;
+    if (throttle) {
+      if (now - this._lastScanAt < 1500) return 'throttled';
+      this._lastScanAt = now;
+    }
     const cooldownMs = Math.max(0, Number(this.config.cooldownSec) || 0) * 1000;
-    if (this.lastTradeAt && now - this.lastTradeAt < cooldownMs) return { ok: false, reason: 'cooldown' };
+    if (this.lastTradeAt && now - this.lastTradeAt < cooldownMs) return 'cooldown';
+    return null;
+  }
+
+  _standAside(reason, decision = null) {
+    this._lastError = reason;
+    if (reason !== this._lastReason) {
+      this._lastReason = reason;
+      this.log(`Standing aside: ${reason.replace(/-/g, ' ')}`, 'w');
+    }
+    return { ok: false, reason, decision };
+  }
+
+  _place(decision, input = {}, now = Date.now()) {
+    const broker = this.broker;
+    const symbol = input.symbol || decision.symbol || input.symbolInfo?.symbol || null;
+    // Record the attempt before the broker call so a rejected proposal still
+    // starts the cooldown and cannot be retried on every scan.
+    this.lastTradeAt = now;
+    try {
+      const order = broker.placeTouch({
+        side: decision.side,
+        barrier: decision.barrier,
+        stake: Number(this.config.stake),
+        duration: decision.duration,
+        unit: decision.unit,
+        symbol,
+        source: 'pro',
+        signal: {
+          bias: decision.bias,
+          score: decision.score,
+          confidence: decision.confidence,
+          timeframeId: decision.timeframeId,
+          label: decision.label,
+          reasons: decision.rationale.slice(0, 2),
+        },
+        prob: decision.prob,
+        minEdge: decision.minEdge,
+      });
+      const trade = {
+        ...decision,
+        symbol,
+        stake: Number(this.config.stake),
+        order,
+        at: now,
+      };
+      this.lastTrade = trade;
+      this.trades = [trade, ...this.trades].slice(0, 40);
+      this._lastReason = '';
+      this._lastError = '';
+      this.log(`${symbol || 'market'} · ${decision.label} · ${decision.barrierPct.toFixed(3)}% · ${decision.expiryLabel} · ${decision.confidence}% confidence · EV ${(decision.ev * 100).toFixed(1)}%`, 's');
+      return { ok: true, trade, decision };
+    } catch (err) {
+      this._lastError = err.message || 'Order rejected';
+      this.log(`Order rejected: ${this._lastError}`, 'e');
+      return { ok: false, reason: 'order-rejected', error: this._lastError, decision };
+    }
+  }
+
+  scan(input = {}) {
+    const blocked = this._risk({ throttle: true });
+    if (blocked) return { ok: false, reason: blocked };
 
     if (!Array.isArray(input.candles) || input.candles.length < 60) return { ok: false, reason: 'warming-up' };
     if (!(Number(input.lastPrice) > 0)) return { ok: false, reason: 'no-price' };
@@ -157,61 +223,39 @@ export class ProAutotrader {
     });
     this.lastDecision = decision;
 
-    if (decision.action !== 'trade') {
-      const reason = decision.reason || 'stand-aside';
-      this._lastError = reason;
-      if (reason !== this._lastReason) {
-        this._lastReason = reason;
-        this.log(`Standing aside: ${reason.replace(/-/g, ' ')}`, 'w');
-      }
-      return { ok: false, reason, decision };
-    }
+    if (decision.action !== 'trade') return this._standAside(decision.reason || 'stand-aside', decision);
+    if (decision.confidence < Number(this.config.minConfidence)) return { ok: false, reason: 'low-confidence', decision };
+    if (decision.ev < Number(this.config.minEdge)) return { ok: false, reason: 'thin-edge', decision };
+    return this._place(decision, input);
+  }
 
-    if (decision.confidence < Number(this.config.minConfidence)) {
-      return { ok: false, reason: 'low-confidence', decision };
-    }
-    if (decision.ev < Number(this.config.minEdge)) {
-      return { ok: false, reason: 'thin-edge', decision };
-    }
+  considerScan(scan = {}) {
+    this.lastScan = scan;
+    const blocked = this._risk();
+    if (blocked) return { ok: false, reason: blocked, scan };
 
-    try {
-      const order = broker.placeTouch({
-        side: decision.side,
-        barrier: decision.barrier,
-        stake: Number(this.config.stake),
-        duration: decision.duration,
-        unit: decision.unit,
-        symbol: input.symbol || decision.symbol,
-        source: 'pro',
-        signal: {
-          bias: decision.bias,
-          score: decision.score,
-          confidence: decision.confidence,
-          timeframeId: decision.timeframeId,
-          label: decision.label,
-          reasons: decision.rationale.slice(0, 2),
-        },
-        prob: decision.prob,
-        minEdge: decision.minEdge,
-      });
-      const trade = {
-        ...decision,
-        stake: Number(this.config.stake),
-        order,
-        at: now,
-      };
-      this.lastTrade = trade;
-      this.lastTradeAt = now;
-      this.trades = [trade, ...this.trades].slice(0, 40);
-      this._lastReason = '';
-      this._lastError = '';
-      this.log(`${decision.label} · ${decision.barrierPct.toFixed(3)}% · ${decision.expiryLabel} · ${decision.confidence}% confidence · EV ${(decision.ev * 100).toFixed(1)}%`, 's');
-      return { ok: true, trade, decision };
-    } catch (err) {
-      this._lastError = err.message || 'Order rejected';
-      this.log(`Order rejected: ${this._lastError}`, 'e');
-      return { ok: false, reason: 'order-rejected', error: this._lastError, decision };
+    // The scanner reports the first qualifying market in scan order. The
+    // autotrader takes the first edge that also clears its own risk gates
+    // rather than waiting for the rest of the universe to finish.
+    const rows = [...new Set([scan.first, scan.best, ...(scan.ranked || [])].filter(Boolean))];
+    const minConfidence = Number(this.config.minConfidence) || 0;
+    const minEdge = Number(this.config.minEdge) || 0;
+    const best = rows.find(row => row.decision
+      && row.decision.confidence >= minConfidence
+      && row.decision.ev >= minEdge) || null;
+    this.lastDecision = best?.decision || rows[0]?.decision || null;
+    if (!best?.decision) {
+      if (!rows.length) return this._standAside(scan.scanning ? 'scanning' : 'no-edge', null);
+      const first = rows[0].decision;
+      if (!first) return this._standAside('no-edge', null);
+      return this._standAside(first.confidence < minConfidence ? 'low-confidence' : 'thin-edge', first);
     }
+    return this._place(best.decision, { symbol: best.symbol || best.decision.symbol }, Date.now());
+  }
+
+  considerEdge(row) {
+    if (!row?.decision) return { ok: false, reason: 'no-edge' };
+    return this.considerScan({ first: row, best: row, ranked: [row], scanned: 1, total: 1 });
   }
 }
 

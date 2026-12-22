@@ -25,6 +25,7 @@ import { useProAutotrader } from './pro/useProAutotrader.js';
 export default function ChartWorkspace() {
   const d = useMarketData();
   const broker = useBroker();
+  const [proOpen, setProOpen] = React.useState(false);
   const automation = usePineAutomation(broker.broker, {
     candles: d.bars,
     symbol: d.symbol,
@@ -34,21 +35,16 @@ export default function ChartWorkspace() {
     analysis: d.analysis,
   });
   const pro = useProAutotrader(broker.broker, {
-    candles: d.bars,
-    symbol: d.symbol,
+    feed: d.feed,
+    symbols: d.symbols,
     timeframeId: d.timeframeId,
-    decimals: d.decimals,
-    lastPrice: d.lastPrice,
-    analysis: d.analysis,
-    multi: d.multi,
-    symbolInfo: d.symbolInfo,
+    enabled: proOpen,
   });
   const [symbolsOpen, setSymbolsOpen] = React.useState(false);
   const [indicatorsOpen, setIndicatorsOpen] = React.useState(false);
   const [aiOpen, setAiOpen] = React.useState(false);
   const [brokerOpen, setBrokerOpen] = React.useState(false);
   const [pineOpen, setPineOpen] = React.useState(false);
-  const [proOpen, setProOpen] = React.useState(false);
   const [railOpen, setRailOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
@@ -330,12 +326,9 @@ export default function ChartWorkspace() {
         onClose={() => setProOpen(false)}
         broker={broker}
         symbolInfo={d.symbolInfo}
-        lastPrice={d.lastPrice}
         decimals={d.decimals}
-        timeframeId={d.timeframeId}
-        analysis={d.analysis}
-        multi={d.multi}
         pro={pro}
+        onSelectSymbol={handleSelectSymbol}
       />
       <Modal open={railOpen} onClose={() => setRailOpen(false)} title="Market analysis" subtitle="Confluence, levels, patterns and multi-timeframe reads." size="md">
         <div className="rail-modal">

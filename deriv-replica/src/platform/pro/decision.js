@@ -46,7 +46,7 @@ function nearestLevel(list, price, side) {
   return filtered[0] || null;
 }
 
-function buildInsights({ analysis, multi, lastPrice, decimals = 2 }) {
+function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId = '5m' }) {
   const c = analysis?.confluence;
   const snap = analysis?.snap;
   if (!c || !snap) {
@@ -69,6 +69,7 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2 }) {
   }
 
   const price = num(Number(lastPrice)) ?? num(snap.price);
+  const scanOnly = !!multi?.scanOnly;
   const agg = multi?.aggregate || (multi && (multi.bias != null || multi.alignment != null || multi.score != null) ? multi : null);
   const rows = agg?.rows || (Array.isArray(multi?.rows) && multi.rows.some(r => r.bias != null) ? multi.rows : []);
   const patterns = analysis.patterns || [];
@@ -148,8 +149,8 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2 }) {
     {
       id: 'mtf',
       title: 'Multi-timeframe',
-      value: agg ? `${alignment}% aligned` : 'Scanning',
-      detail: agg ? `${Number(agg.bull) || 0} bullish · ${Number(agg.bear) || 0} bearish across ${rows.length || '—'} frames` : 'Waiting for the timeframe scan',
+      value: agg ? `${alignment}% aligned` : scanOnly ? 'Single TF' : 'Scanning',
+      detail: agg ? `${Number(agg.bull) || 0} bullish · ${Number(agg.bear) || 0} bearish across ${rows.length || '—'} frames` : scanOnly ? `All-market scan uses ${timeframeId}` : 'Waiting for the timeframe scan',
       tone: agg ? tone((agg.score ?? 50) - 50) : 'flat',
       weight: alignment / 100,
     },
@@ -197,7 +198,7 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2 }) {
 
   const narrative = `${bias === 'neutral' ? 'Mixed' : bias} ${confidenceGrade(confidence)} read at ${score}/100. ` +
     `${c.trend?.label || 'Mixed'} trend, ${c.momentum?.label || 'neutral'} momentum and ${c.structure?.label || 'range'} structure. ` +
-    (agg ? `${alignment}% of the scanned timeframes agree.` : 'The multi-timeframe scan is still loading.');
+    (agg ? `${alignment}% of the scanned timeframes agree.` : scanOnly ? `All-market scan uses the ${timeframeId} chart timeframe.` : 'The multi-timeframe scan is still loading.');
 
   return {
     ready: true,
@@ -211,6 +212,7 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2 }) {
     warnings,
     narrative,
     conflict,
+    scanOnly,
     mtf: agg ? {
       score: agg.score,
       bias: agg.bias,
@@ -280,7 +282,7 @@ export function buildProDecision({
   minPct,
   maxPct,
 } = {}) {
-  const insights = buildInsights({ analysis, multi, lastPrice, decimals });
+  const insights = buildInsights({ analysis, multi, lastPrice, decimals, timeframeId });
   if (!insights.ready) return standAside(insights, 'warming-up');
 
   const price = Number(insights.price);
@@ -340,7 +342,7 @@ export function buildProDecision({
       plan.reason,
       `${analysis.confluence.trend?.label || 'Mixed'} trend with ${analysis.confluence.momentum?.label || 'neutral'} momentum.`,
       `Structure is ${analysis.confluence.structure?.label || 'range'} (${analysis.pa?.state || 'wait'}).`,
-      insights.mtf ? `${insights.mtf.alignment}% multi-timeframe alignment (${insights.mtf.bull} bull / ${insights.mtf.bear} bear).` : 'Multi-timeframe scan is still loading.',
+      insights.mtf ? `${insights.mtf.alignment}% multi-timeframe alignment (${insights.mtf.bull} bull / ${insights.mtf.bear} bear).` : insights.scanOnly ? `All-market scan uses the ${timeframeId} timeframe.` : 'Multi-timeframe scan is still loading.',
       insights.atrPct != null ? `Volatility is ${analysis.confluence.volatility?.label || 'normal'} with ATR at ${insights.atrPct.toFixed(2)}% of spot.` : null,
     ].filter(Boolean);
 

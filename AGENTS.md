@@ -296,3 +296,29 @@ preview. Only `master` produces a Production deployment;
 branches get Previews. `node_modules/`, `dist/` and `public_out/` are ignored.
 Node is pinned in `.nvmrc` and `deriv-replica/package.json` (`engines.node`);
 do not remove those pins.
+
+## APEX Pro all-market scanner
+
+`src/platform/pro/scanner.js` is the all-market scan layer used by the Pro
+autotrader:
+
+- `scanUniverse(symbols)` filters to open, non-suspended, unique markets and
+  orders synthetic `R_*` markets first, then forex, indices, crypto,
+  commodities and other synthetics.
+- `scanMarkets({ feed, symbols, timeframeId, count, mode, minConfidence, minEdge, gapMs })`
+  reads candles through `feed.getCandles`, runs `analyze`, builds a
+  `buildProDecision` per market, ranks actionable rows by confidence then EV,
+  and reports `first` (first qualifying market) and `best` (highest ranked).
+  `onQualified` fires as soon as an edge appears so the autotrader can take it
+  without waiting for the full universe.
+- Deriv rate-limits `ticks_history`; the scanner spaces requests
+  (`PRO_SCAN_DEFAULTS.gapMs`) and retries rate-limit errors. A full 90+ market
+  pass takes roughly a minute. Do not parallelize the requests or remove the
+  retry/backoff without checking the live public socket.
+- `useProAutotrader` runs the scan whenever the Pro modal is open or the
+  autotrader is armed, every 15 seconds (overlapping passes are skipped). The
+  scan uses a lower discovery floor than the autotrader's risk gate; the
+  autotrader takes the first row that clears its own confidence and EV gates.
+- `ProModal` exposes the scan bar, live first-edge list, Decision tab and the
+  Autotrade tab. Keep the "first edge" ordering distinct from the "best edge"
+  ranking: the autotrader follows scan order, the Insights hero follows rank.
