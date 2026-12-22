@@ -199,7 +199,7 @@ export default function PineModal({
             {automation.armed ? (
               <button type="button" className="btn btn--danger btn--block" onClick={() => automation.disarm()}><Icon name="pause" size={14} /> Disarm automation</button>
             ) : (
-              <button type="button" className="btn btn--primary btn--block" onClick={arm} disabled={!connected || candles.length < 60}><Icon name="play" size={14} /> Arm automation</button>
+              <button type="button" className="btn btn--primary btn--block" onClick={arm} disabled={!connected || candles.length < 60 || (real && !allowReal)}><Icon name="play" size={14} /> Arm automation</button>
             )}
             {armError ? <p className="broker-error">{armError}</p> : null}
             <p className="settings-note">The runner acts once per new closed bar. It skips stale or already-traded signals, waits for ATR, refuses an expiry whose modelled edge is below 4%, and halts after two consecutive losses or a 5.00 session loss (2.50 on a real account).</p>
@@ -210,6 +210,7 @@ export default function PineModal({
             <div className="settings-kv"><span>Status</span><strong className={automation.armed ? 'up' : 'muted'}>{automation.armed ? 'ARMED' : 'DISARMED'}</strong></div>
             <div className="settings-kv"><span>Last signal</span><strong>{automation.lastSignal ? `${automation.lastSignal.side.toUpperCase()} @ ${fmtPrice(automation.lastSignal.price, decimals)}` : '—'}</strong></div>
             <div className="settings-kv"><span>Last order</span><strong>{automation.lastTrade ? `${automation.lastTrade.side} ${automation.lastTrade.direction} ${automation.lastTrade.duration}${automation.lastTrade.unit}` : '—'}</strong></div>
+            {automation.error ? <p className="broker-error">{automation.error}</p> : null}
             <div className="pine-log">
               {automation.logs.length ? automation.logs.slice(0, 8).map((l, i) => (
                 <div key={`${l.at}-${i}`} className={`pine-log__row is-${l.kind}`}><span>{new Date(l.at).toLocaleTimeString('en-GB')}</span>{l.text}</div>

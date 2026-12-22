@@ -62,15 +62,16 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
   const effectiveDuration = autoPlan && plan?.chosen ? plan.chosen.duration : duration;
   const effectiveUnit = autoPlan && plan?.chosen ? plan.chosen.unit : unit;
   const barrier = barrierFromPercent(lastPrice, direction, effectivePct, decimals);
-  const canTrade = connected && state.status !== 'trading' && Number.isFinite(Number(barrier)) && Number(stake) > 0 && (!real || allowReal);
+  const canTrade = connected && state.status !== 'trading' && !!symbolInfo?.symbol && Number(lastPrice) > 0 && Number.isFinite(Number(barrier)) && Number(stake) > 0 && (!real || allowReal);
 
   React.useEffect(() => {
-    if (!open || tab !== 'trade' || !connected || !canTrade) { setQuote(null); setQuoteError(''); return undefined; }
+    if (!open || tab !== 'trade' || !connected || !canTrade) { setQuote(null); setQuoteError(''); setQuoting(false); return undefined; }
     const quoteBarrier = barrierFromPercent(lastPrice, direction, effectivePct, decimals);
     if (!Number.isFinite(Number(quoteBarrier))) return undefined;
     let cancelled = false;
     const timer = setTimeout(async () => {
       setQuoting(true);
+      setQuote(null);
       setQuoteError('');
       try {
         const p = await broker.quoteTouch({
@@ -164,7 +165,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
                 {state.accounts?.length > 1 ? (
                   <div className="settings-row">
                     <span>Account</span>
-                    <select className="select" value={state.accountId || ''} onChange={e => broker.switchAccount(e.target.value)}>
+                    <select className="select" value={state.accountId || ''} onChange={e => broker.switchAccount(e.target.value).catch(err => setMessage(err.message))}>
                       {state.accounts.map(a => <option key={a.id} value={a.id}>{a.id} · {a.isDemo ? 'demo' : 'real'} · {a.currency}</option>)}
                     </select>
                   </div>
@@ -263,7 +264,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
             <div className="settings-kv"><span>Expiry</span><strong>{effectiveDuration}{effectiveUnit}</strong></div>
             <div className="settings-kv"><span>Quote</span><strong>{quoting ? 'quoting…' : quote ? `${quote.multiple?.toFixed(2) ?? '—'}× · ${money(quote.payout, currency)}` : '—'}</strong></div>
             {connected ? <button type="button" className="text-btn" onClick={() => setQuoteNonce(n => n + 1)}>Refresh quote</button> : null}
-            {plan?.chosen ? <p className="settings-note">Auto plan: {plan.chosen.label} · modelled win {((plan.chosen.prob || 0) * 100).toFixed(0)}% · EV {(plan.chosen.ev * 100).toFixed(1)}%.</p> : null}
+            {autoPlan && plan?.chosen ? <p className="settings-note">Auto plan: {plan.chosen.label} · modelled win {((plan.chosen.prob || 0) * 100).toFixed(0)}% · EV {(plan.chosen.ev * 100).toFixed(1)}%.</p> : null}
             {quoteError ? <p className="broker-error">{quoteError}</p> : null}
             {state.error ? <p className="broker-error">{state.error}</p> : null}
             {!connected ? <p className="settings-note">Connect an account to quote and place contracts.</p> : null}

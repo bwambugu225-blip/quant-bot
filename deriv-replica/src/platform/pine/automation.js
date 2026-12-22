@@ -33,6 +33,7 @@ export class PineAutomation {
       maxSignalAgeBars: 2, maxSessionLoss: 5, maxConsecutiveLosses: 2, allowReal: false,
     };
     this.lastTradedBar = -1;
+    this._tradedBars = {};
     this.armedAt = 0;
     this.lastSignal = null;
     this.lastTrade = null;
@@ -60,8 +61,10 @@ export class PineAutomation {
     this.armed = true;
     this.armedAt = Date.now();
     this.lastTradedBar = -1;
+    this._tradedBars = {};
     this._lastError = '';
     this._lastScanAt = 0;
+    this._lastMarketKey = '';
     this.log(`Armed ${this.config.mode === 'touch' ? 'Touch' : 'No Touch'} · ${this.config.stake} ${this.broker.state.currency || 'USD'} stake`, 's');
   }
 
@@ -72,6 +75,7 @@ export class PineAutomation {
 
   reset() {
     this.lastTradedBar = -1;
+    this._tradedBars = {};
     this.lastSignal = null;
     this.lastTrade = null;
   }
@@ -79,6 +83,10 @@ export class PineAutomation {
   scan({ candles, symbol, timeframeId, decimals, lastPrice, analysis }) {
     if (!this.armed) return { ok: false, reason: 'disarmed' };
     if (!this.broker?.state?.auth) return { ok: false, reason: 'broker-not-connected' };
+
+    const marketKey = `${symbol}:${timeframeId}`;
+    this._lastMarketKey = marketKey;
+    const lastTraded = this._tradedBars[marketKey] ?? -1;
 
     const settled = (this.broker.state.positions || []).filter(p => p.closedAt && p.closedAt >= this.armedAt);
     const pnl = settled.reduce((sum, p) => sum + Number(p.profit || 0), 0);
@@ -125,7 +133,7 @@ export class PineAutomation {
     const entry = run.result.latestEntry;
     this.lastSignal = entry || run.result.latestSignal;
     if (!entry) return { ok: false, reason: 'no-entry' };
-    if (entry.bar <= this.lastTradedBar) return { ok: false, reason: 'already-traded' };
+    if (entry.bar <= lastTraded) return { ok: false, reason: 'already-traded' };
     const age = (candles.length - 1) - Number(entry.bar);
     if (age > (this.config.maxSignalAgeBars ?? 2)) {
       this.log('Latest signal is stale — waiting for a fresh entry', 'w');
@@ -179,6 +187,7 @@ export class PineAutomation {
         minEdge: 0.04,
       });
       this.lastTradedBar = entry.bar;
+      this._tradedBars[marketKey] = entry.bar;
       this.lastTrade = {
         side: mode,
         direction,
