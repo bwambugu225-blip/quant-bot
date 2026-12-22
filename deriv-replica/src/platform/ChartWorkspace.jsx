@@ -15,6 +15,7 @@ import AiToolsModal from './components/AiToolsModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import BrokerModal from './components/BrokerModal.jsx';
 import PineModal from './components/PineModal.jsx';
+import Modal from './components/Modal.jsx';
 import Toast from './components/Toast.jsx';
 import { useBroker } from './broker/useBroker.js';
 import { usePineAutomation } from './pine/usePineAutomation.js';
@@ -35,13 +36,14 @@ export default function ChartWorkspace() {
   const [aiOpen, setAiOpen] = React.useState(false);
   const [brokerOpen, setBrokerOpen] = React.useState(false);
   const [pineOpen, setPineOpen] = React.useState(false);
+  const [railOpen, setRailOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
   const [drawTool, setDrawTool] = React.useState('cursor');
   const [drawColor, setDrawColor] = React.useState('#2563eb');
   const [magnet, setMagnet] = React.useState(false);
   const [drawText, setDrawText] = React.useState('Text');
-  const [bottomOpen, setBottomOpen] = React.useState(() => (typeof window !== 'undefined' ? window.innerHeight > 820 : true));
+  const [bottomOpen, setBottomOpen] = React.useState(() => (typeof window !== 'undefined' ? window.innerHeight > 820 && window.innerWidth > 900 : true));
   const [bottomTab, setBottomTab] = React.useState('mtf');
   const chartRef = React.useRef(null);
 
@@ -147,6 +149,7 @@ export default function ChartWorkspace() {
         indicatorCount={indicatorCount}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onOpenAi={() => setAiOpen(true)}
+        onOpenRail={() => setRailOpen(true)}
         onOpenBroker={() => setBrokerOpen(true)}
         onOpenPine={() => setPineOpen(true)}
         brokerState={broker.state}
@@ -307,6 +310,22 @@ export default function ChartWorkspace() {
         broker={broker}
         automation={automation}
       />
+      <Modal open={railOpen} onClose={() => setRailOpen(false)} title="Market analysis" subtitle="Confluence, levels, patterns and multi-timeframe reads." size="md">
+        <div className="rail-modal">
+          <RightRail
+            analysis={d.analysis}
+            multi={d.multi}
+            symbolInfo={d.symbolInfo}
+            decimals={d.decimals}
+            lastPrice={d.lastPrice}
+            dayChange={d.dayChange}
+            dayHigh={d.dayHigh}
+            dayLow={d.dayLow}
+            onAddAlert={a => { handleAddAlert(a); setRailOpen(false); }}
+            onSelectTf={id => { handleSelectTf(id); setRailOpen(false); }}
+          />
+        </div>
+      </Modal>
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

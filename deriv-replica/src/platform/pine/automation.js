@@ -41,6 +41,7 @@ export class PineAutomation {
     this.logs = [];
     this._lastError = '';
     this._lastScanAt = 0;
+    this._lastBrokerError = '';
   }
 
   log(text, kind = 'i') {
@@ -65,6 +66,7 @@ export class PineAutomation {
     this._lastError = '';
     this._lastScanAt = 0;
     this._lastMarketKey = '';
+    this._lastBrokerError = '';
     this.log(`Armed ${this.config.mode === 'touch' ? 'Touch' : 'No Touch'} · ${this.config.stake} ${this.broker.state.currency || 'USD'} stake`, 's');
   }
 
@@ -83,6 +85,13 @@ export class PineAutomation {
   scan({ candles, symbol, timeframeId, decimals, lastPrice, analysis }) {
     if (!this.armed) return { ok: false, reason: 'disarmed' };
     if (!this.broker?.state?.auth) return { ok: false, reason: 'broker-not-connected' };
+
+    const brokerError = this.broker.state.error;
+    if (!brokerError) this._lastBrokerError = '';
+    else if (brokerError !== this._lastBrokerError) {
+      this._lastBrokerError = brokerError;
+      this.log(brokerError, 'w');
+    }
 
     const marketKey = `${symbol}:${timeframeId}`;
     this._lastMarketKey = marketKey;

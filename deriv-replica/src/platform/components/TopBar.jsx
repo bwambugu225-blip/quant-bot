@@ -24,6 +24,7 @@ export default function TopBar({
   indicatorCount,
   onOpenIndicators,
   onOpenAi,
+  onOpenRail,
   onOpenBroker,
   onOpenPine,
   brokerState,
@@ -76,6 +77,10 @@ export default function TopBar({
         ))}
       </nav>
 
+      <select className="select select--compact tf-select" value={timeframeId} onChange={e => onTimeframe(e.target.value)} title="Timeframe" aria-label="Timeframe">
+        {TIMEFRAMES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+      </select>
+
       <div className="topbar__actions">
         <select className="select select--compact" value={chartType} onChange={e => onChartType(e.target.value)} title="Chart type">
           {CHART_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
@@ -88,6 +93,10 @@ export default function TopBar({
         <button type="button" className="btn btn--ai" onClick={onOpenAi} title="AI drawing tools">
           <Icon name="sparkles" size={16} />
           <span className="btn__label">AI</span>
+        </button>
+        <button type="button" className="btn btn--soft btn--rail" onClick={onOpenRail} title="Market analysis">
+          <Icon name="chart" size={16} />
+          <span className="btn__label">Analysis</span>
         </button>
         <button
           type="button"
@@ -116,8 +125,8 @@ export default function TopBar({
         <button type="button" className="icon-btn" onClick={onTheme} title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}>
           <Icon name={theme === 'light' ? 'moon' : 'sun'} size={17} />
         </button>
-        <button type="button" className="icon-btn" onClick={onScreenshot} title="Download chart image"><Icon name="camera" size={17} /></button>
-        <button type="button" className="icon-btn" onClick={onFullscreen} title="Fullscreen"><Icon name="expand" size={17} /></button>
+        <button type="button" className="icon-btn icon-btn--desktop" onClick={onScreenshot} title="Download chart image"><Icon name="camera" size={17} /></button>
+        <button type="button" className="icon-btn icon-btn--desktop" onClick={onFullscreen} title="Fullscreen"><Icon name="expand" size={17} /></button>
         <button type="button" className="icon-btn" onClick={onOpenSettings} title="Workspace settings"><Icon name="settings" size={17} /></button>
         <span className={`status-pill status-pill--${state}`} title={status?.latency ? `${status.latency} ms` : 'Feed status'}>
           <span className="status-dot" />

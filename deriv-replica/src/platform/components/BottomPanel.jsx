@@ -49,10 +49,14 @@ export default function BottomPanel({
   const matrix = indicatorMatrix(analysis);
   const conf = analysis?.confluence;
   const levels = analysis?.levels;
+  const tablistRef = React.useRef(null);
+  React.useEffect(() => {
+    tablistRef.current?.querySelector('.is-active')?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+  }, [tab]);
   return (
     <section className={`bottom ${open ? 'is-open' : ''}`}>
       <header className="bottom__tabs">
-        <div className="bottom__tablist" role="tablist">
+        <div className="bottom__tablist" role="tablist" ref={tablistRef}>
           {TABS.map(t => (
             <button
               key={t.id}
