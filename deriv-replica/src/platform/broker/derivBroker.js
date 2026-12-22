@@ -40,6 +40,8 @@ export class DerivBroker {
     this._restoring = false;
     this._proposalTimer = null;
     this._buyTimer = null;
+    this._orderResult = null;
+    this._proposalAttempts = 0;
     this._currencyCode = 'USD';
     this._accounts = [];
     this.state = {
@@ -158,6 +160,7 @@ export class DerivBroker {
   logout() {
     this._clearProposalTimer();
     this._sending = false;
+    this._finishOrder({ ok: false, error: 'Disconnected' });
     try { this.client.close(); } catch { /* already closed */ }
     clearOAuthSession();
     writeToken('');
@@ -252,11 +255,18 @@ export class DerivBroker {
     });
   }
 
-  placeTouch({ side, barrier, stake, duration, unit, symbol, source = 'manual', signal = null, prob = null, minEdge = null }) {
+  placeTouch({
+    side, barrier, stake, duration, unit, symbol,
+    source = 'manual', signal = null, prob = null, minEdge = null,
+    spot = null, direction = null, barrierPct = null, barrierDecimals = null, seconds = null,
+    alternatives = [], rules = null, tickSeconds = 1, onResult = null,
+  }) {
     if (!this.state.auth) throw new Error('Connect a Deriv account first');
     if (this._sending) throw new Error('A proposal is already in flight');
     const currency = this.state.currency || 'USD';
     const raw = buildTouchProposal({ side, barrier, stake, duration, unit, symbol, currency });
+    this._orderResult = typeof onResult === 'function' ? onResult : null;
+    this._proposalAttempts = 0;
     this._lastOrder = {
       ...raw,
       side,
@@ -268,26 +278,95 @@ export class DerivBroker {
       signal,
       prob,
       minEdge,
+      spot: Number(spot) > 0 ? Number(spot) : null,
+      direction: direction === 'below' ? 'below' : direction === 'above' ? 'above' : null,
+      barrierPct: Number(barrierPct) > 0 ? Number(barrierPct) : null,
+      barrierDecimals: Number.isInteger(barrierDecimals) ? barrierDecimals : null,
+      seconds: Number(seconds) > 0 ? Number(seconds) : null,
+      alternatives: Array.isArray(alternatives) ? alternatives.slice(0, 12) : [],
+      rules,
+      tickSeconds,
       placedAt: Date.now(),
     };
     this._sending = true;
     this._set({ status: 'trading', lastOrder: this._lastOrder, error: '' });
     this._log(`Proposal ${raw.contract_type} ${raw.amount.toFixed(2)} ${currency} ${symbol} ${raw.duration}${raw.duration_unit} @ ${raw.barrier}`, 't');
-    const sent = this.client.send({ proposal: 1, ...raw });
-    if (!sent) {
+    if (!this._sendProposal()) {
       this._sending = false;
       this._set({ status: 'connected', error: 'Trading socket is not open' });
+      this._finishOrder({ ok: false, error: 'Trading socket is not open', order: this._lastOrder });
       throw new Error('Trading socket is not open');
     }
+    return this._lastOrder;
+  }
+
+  _sendProposal() {
+    const order = this._lastOrder;
+    if (!order) return false;
+    const raw = buildTouchProposal({
+      side: order.side,
+      barrier: order.barrier,
+      stake: order.amount,
+      duration: order.duration,
+      unit: order.unit,
+      symbol: order.symbol,
+      currency: this.state.currency || 'USD',
+    });
+    this._lastOrder = { ...order, ...raw, duration: raw.duration, unit: raw.duration_unit };
+    const sent = this.client.send({ proposal: 1, ...raw });
+    if (!sent) return false;
     this._clearProposalTimer();
     this._proposalTimer = setTimeout(() => {
       if (!this._sending) return;
       this._sending = false;
       this._set({ status: 'connected', error: 'Proposal timed out' });
       this._log('Proposal timed out', 'e');
+      this._finishOrder({ ok: false, error: 'Proposal timed out', order: this._lastOrder });
     }, PROPOSAL_TIMEOUT);
     this._proposalTimer.unref?.();
-    return this._lastOrder;
+    return true;
+  }
+
+  _finishOrder(result) {
+    const callback = this._orderResult;
+    this._orderResult = null;
+    if (!callback) return;
+    try { callback(result); } catch { /* a bad subscriber must not break the broker */ }
+  }
+
+  _retryProposal(msg) {
+    const order = this._lastOrder;
+    if (!order || this._proposalAttempts >= 3) return false;
+    const text = msg.error?.message || msg.error?.code || '';
+    const field = msg.error?.details?.field || '';
+    const barrierIssue = field === 'barrier' || /barrier|offers no return/i.test(text);
+    const durationIssue = field === 'duration' || /duration|expir|trading day|contract may not expire/i.test(text);
+    let next = { ...order };
+
+    if (barrierIssue && order.spot && order.barrierPct && order.direction) {
+      const pct = Math.min(2, Math.max(order.barrierPct * 1.5, order.barrierPct + 0.05));
+      const distance = order.spot * pct / 100;
+      const decimals = Number.isInteger(order.barrierDecimals) ? order.barrierDecimals : 2;
+      next.barrierPct = +pct.toFixed(3);
+      next.barrier = +(order.direction === 'below' ? order.spot - distance : order.spot + distance).toFixed(decimals);
+    } else if (durationIssue && order.alternatives.length) {
+      const index = order.alternatives.findIndex(a => a.unit === order.unit && Number(a.duration) === Number(order.duration));
+      const currentSeconds = index >= 0 ? Number(order.alternatives[index].seconds) || 0 : Number(order.seconds) || 0;
+      const alternative = order.alternatives.slice(index + 1).find(a => Number(a.seconds) > currentSeconds);
+      if (!alternative) return false;
+      next = { ...next, duration: alternative.duration, unit: alternative.unit, duration_unit: alternative.unit, seconds: alternative.seconds };
+    } else {
+      return false;
+    }
+
+    this._proposalAttempts += 1;
+    this._lastOrder = next;
+    this._sending = true;
+    this._set({ status: 'trading', lastOrder: next, error: '' });
+    this._log(`Retrying proposal ${next.duration}${next.unit} @ ${next.barrier} after: ${text}`, 'w');
+    if (this._sendProposal()) return true;
+    this._sending = false;
+    return false;
   }
 
   _clearProposalTimer() {
@@ -324,10 +403,14 @@ export class DerivBroker {
     this._clearProposalTimer();
     this._sending = false;
     if (msg.error || !msg.proposal) {
+      if (this._retryProposal(msg)) return;
       const text = msg.error?.message || 'Proposal rejected';
+      const code = msg.error?.code || null;
+      const field = msg.error?.details?.field || null;
       this._set({ status: 'connected', error: text });
       this._log(`Proposal rejected: ${text}`, 'e');
-      this._emit('proposal-error', { message: text, order: this._lastOrder });
+      this._emit('proposal-error', { message: text, code, field, order: this._lastOrder });
+      this._finishOrder({ ok: false, error: text, code, field, order: this._lastOrder });
       return;
     }
     const p = msg.proposal;
@@ -350,7 +433,8 @@ export class DerivBroker {
         const text = `Quote edge ${(ev * 100).toFixed(1)}% is below the ${(+order.minEdge * 100).toFixed(0)}% gate`;
         this._set({ status: 'connected', error: text });
         this._log(text, 'w');
-        this._emit('proposal-error', { message: text, order });
+        this._emit('proposal-error', { message: text, field: 'quote', order });
+        this._finishOrder({ ok: false, error: text, field: 'quote', order });
         return;
       }
     }
@@ -361,6 +445,7 @@ export class DerivBroker {
       this._sending = false;
       this._set({ status: 'connected', error: 'Buy response timed out' });
       this._log('Buy response timed out', 'e');
+      this._finishOrder({ ok: false, error: 'Buy response timed out', order: this._lastOrder });
     }, PROPOSAL_TIMEOUT);
     this._buyTimer.unref?.();
     try {
@@ -371,6 +456,7 @@ export class DerivBroker {
       const text = err.message || 'Could not send the buy';
       this._set({ status: 'connected', error: text });
       this._log(`Buy failed: ${text}`, 'e');
+      this._finishOrder({ ok: false, error: text, order: this._lastOrder });
     }
   }
 
@@ -382,6 +468,7 @@ export class DerivBroker {
       this._set({ status: 'connected', error: text });
       this._log(`Buy rejected: ${text}`, 'e');
       this._emit('buy-error', { message: text, order: this._lastOrder });
+      this._finishOrder({ ok: false, error: text, order: this._lastOrder });
       return;
     }
     const b = msg.buy;
@@ -407,6 +494,7 @@ export class DerivBroker {
     this.positions = [position, ...this.positions].slice(0, 40);
     this._set({ status: 'connected', error: '' }, 'bought');
     this._log(`Bought #${b.contract_id} ${position.contractType} on ${position.symbol}`, 's');
+    this._finishOrder({ ok: true, position, order });
     if (!this.client.send({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 })) {
       this._log(`Could not subscribe to #${b.contract_id}; settlement will not update`, 'w');
     }

@@ -3,8 +3,8 @@ import Modal from './Modal.jsx';
 import Icon from './Icon.jsx';
 import { fmtPrice } from '../format.js';
 import { tfSeconds } from '../periods.js';
-import { barrierFromPercent } from '../../lib/contracts.js';
-import { planTouch, sigmaPerSecond } from '../../lib/touch.js';
+import { TOUCH_UNITS, barrierFromPercent } from '../../lib/contracts.js';
+import { planTouch, sigmaPerSecond, touchDurationAllowed } from '../../lib/touch.js';
 
 const REGIME = { Expanding: 'expansion', Compressed: 'compression', Normal: 'normal' };
 
@@ -14,7 +14,7 @@ function money(value, currency = 'USD') {
   return `${currency} ${n.toFixed(2)}`;
 }
 
-export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPrice, decimals, timeframeId, analysis }) {
+export default function BrokerModal({ open, onClose, broker, symbolInfo, contracts, lastPrice, decimals, timeframeId, analysis }) {
   const [tab, setTab] = React.useState('connect');
   const [token, setToken] = React.useState('');
   const [side, setSide] = React.useState('touch');
@@ -53,20 +53,23 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
       price: Number(lastPrice),
       sigma,
       regime: REGIME[analysis.confluence?.volatility?.label] || 'normal',
-      payout: side === 'touch' ? 1.75 : 1.35,
+      payout: side === 'touch' ? 1.6 : 1.3,
       minEdge: 0.04,
+      rules: contracts || undefined,
     });
-  }, [autoPlan, analysis, lastPrice, timeframeId, side]);
+  }, [autoPlan, analysis, lastPrice, timeframeId, side, contracts]);
 
   const effectivePct = autoPlan && plan?.pct ? plan.pct : barrierPct;
   const effectiveDuration = autoPlan && plan?.chosen ? plan.chosen.duration : duration;
   const effectiveUnit = autoPlan && plan?.chosen ? plan.chosen.unit : unit;
-  const barrier = barrierFromPercent(lastPrice, direction, effectivePct, decimals);
-  const canTrade = connected && state.status !== 'trading' && !!symbolInfo?.symbol && Number(lastPrice) > 0 && Number.isFinite(Number(barrier)) && Number(stake) > 0 && (!real || allowReal);
+  const barrierDecimals = Number.isInteger(contracts?.barrierDecimals) ? contracts.barrierDecimals : decimals;
+  const barrier = barrierFromPercent(lastPrice, direction, effectivePct, barrierDecimals);
+  const durationOk = !contracts || touchDurationAllowed(contracts, { duration: effectiveDuration, unit: effectiveUnit });
+  const canTrade = connected && state.status !== 'trading' && !!symbolInfo?.symbol && !!contracts && contracts.hasTouch !== false && durationOk && Number(lastPrice) > 0 && Number.isFinite(Number(barrier)) && Number(stake) >= 0.35 && (!real || allowReal);
 
   React.useEffect(() => {
     if (!open || tab !== 'trade' || !connected || !canTrade) { setQuote(null); setQuoteError(''); setQuoting(false); return undefined; }
-    const quoteBarrier = barrierFromPercent(lastPrice, direction, effectivePct, decimals);
+    const quoteBarrier = barrierFromPercent(lastPrice, direction, effectivePct, barrierDecimals);
     if (!Number.isFinite(Number(quoteBarrier))) return undefined;
     let cancelled = false;
     const timer = setTimeout(async () => {
@@ -95,7 +98,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
       }
     }, 700);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [open, tab, connected, canTrade, side, symbolInfo?.symbol, stake, currency, direction, autoPlan, duration, unit, barrierPct, decimals, quoteNonce]);
+  }, [open, tab, connected, canTrade, side, symbolInfo?.symbol, stake, currency, direction, autoPlan, duration, unit, barrierPct, barrierDecimals, quoteNonce]);
 
   const connectToken = async () => {
     setBusy(true);
@@ -122,6 +125,14 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
         unit: effectiveUnit,
         symbol: symbolInfo?.symbol,
         source: 'manual',
+        spot: Number(lastPrice),
+        direction,
+        barrierPct: effectivePct,
+        barrierDecimals,
+        rules: contracts || undefined,
+        onResult: result => {
+          if (!result?.ok) setMessage(result.error || 'Order rejected');
+        },
       });
       setMessage('Proposal sent. The venue quote will fill the order.');
     } catch (err) {
@@ -233,9 +244,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
               <div className="broker-inline">
                 <input className="input input--tiny" type="number" min="1" value={effectiveDuration} onChange={e => { setAutoPlan(false); setDuration(Number(e.target.value)); }} disabled={autoPlan} />
                 <select className="select select--compact" value={effectiveUnit} onChange={e => { setAutoPlan(false); setUnit(e.target.value); }} disabled={autoPlan}>
-                  <option value="s">seconds</option>
-                  <option value="m">minutes</option>
-                  <option value="h">hours</option>
+                  {TOUCH_UNITS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                 </select>
               </div>
             </div>
@@ -249,6 +258,8 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
                 I understand this is a real-money order.
               </label>
             ) : null}
+            {contracts?.hasTouch === false ? <p className="broker-error">This market does not list Touch / No Touch contracts.</p> : null}
+            {contracts && contracts.hasTouch !== false && !durationOk ? <p className="broker-error">This expiry is outside the venue range for {symbolInfo?.symbol}. Use auto plan or pick a listed expiry.</p> : null}
             <button type="button" className="btn btn--primary btn--block" onClick={place} disabled={!canTrade}>
               <Icon name="zap" size={15} /> Place {side === 'touch' ? 'Touch' : 'No Touch'}
             </button>
@@ -268,6 +279,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, lastPri
             {quoteError ? <p className="broker-error">{quoteError}</p> : null}
             {state.error ? <p className="broker-error">{state.error}</p> : null}
             {!connected ? <p className="settings-note">Connect an account to quote and place contracts.</p> : null}
+            {connected && !contracts ? <p className="settings-note">Loading the venue contract rules for this market…</p> : null}
             <div className="broker-disclaimer"><Icon name="warning" size={14} /> Touch contracts are binary options. The barrier is a price level, not a forecast.</div>
           </section>
         </div>

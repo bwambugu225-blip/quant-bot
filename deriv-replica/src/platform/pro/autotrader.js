@@ -43,7 +43,7 @@ export class ProAutotrader {
   arm(config = {}) {
     if (!this.broker?.state?.auth) throw new Error('Connect a Deriv account first');
     this.config = { ...this.config, ...config };
-    if (!(Number(this.config.stake) > 0)) throw new Error('Stake must be positive');
+    if (!(Number(this.config.stake) >= 0.35)) throw new Error('Stake must be at least 0.35');
     if (!(Number(this.config.maxTrades) > 0)) throw new Error('Max trades must be at least 1');
     if (this.broker.state.accountType === 'real' && !this.config.allowReal) {
       throw new Error('Real-money autotrading requires the confirmation checkbox');
@@ -163,6 +163,7 @@ export class ProAutotrader {
     // Record the attempt before the broker call so a rejected proposal still
     // starts the cooldown and cannot be retried on every scan.
     this.lastTradeAt = now;
+    let trade = null;
     try {
       const order = broker.placeTouch({
         side: decision.side,
@@ -182,8 +183,23 @@ export class ProAutotrader {
         },
         prob: decision.prob,
         minEdge: decision.minEdge,
+        spot: decision.price,
+        direction: decision.direction,
+        barrierPct: decision.barrierPct,
+        seconds: decision.expirySeconds,
+        barrierDecimals: decision.decimals ?? input.decimals,
+        alternatives: decision.plan?.options || [],
+        rules: decision.rules,
+        tickSeconds: decision.tickSeconds,
+        onResult: result => {
+          if (result?.ok || !trade) return;
+          this.trades = this.trades.filter(t => t !== trade);
+          if (this.lastTrade === trade) this.lastTrade = null;
+          this._lastError = result.error || 'Order rejected';
+          this.log(`Order rejected: ${this._lastError}`, 'e');
+        },
       });
-      const trade = {
+      trade = {
         ...decision,
         symbol,
         stake: Number(this.config.stake),
@@ -220,6 +236,8 @@ export class ProAutotrader {
       mode: this.config.mode,
       minConfidence: this.config.minConfidence,
       minEdge: this.config.minEdge,
+      contracts: input.contracts || null,
+      tickSeconds: input.tickSeconds,
     });
     this.lastDecision = decision;
 
@@ -241,6 +259,7 @@ export class ProAutotrader {
     const minConfidence = Number(this.config.minConfidence) || 0;
     const minEdge = Number(this.config.minEdge) || 0;
     const best = rows.find(row => row.decision
+      && row.decision.action === 'trade'
       && row.decision.confidence >= minConfidence
       && row.decision.ev >= minEdge) || null;
     this.lastDecision = best?.decision || rows[0]?.decision || null;
@@ -254,7 +273,7 @@ export class ProAutotrader {
   }
 
   considerEdge(row) {
-    if (!row?.decision) return { ok: false, reason: 'no-edge' };
+    if (!row?.decision || row.decision.action !== 'trade') return { ok: false, reason: 'no-edge' };
     return this.considerScan({ first: row, best: row, ranked: [row], scanned: 1, total: 1 });
   }
 }

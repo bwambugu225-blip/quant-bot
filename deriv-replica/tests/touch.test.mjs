@@ -13,7 +13,9 @@ import {
   planTouch,
   sigmaPerSecond,
   touchBoundsFromContracts,
+  touchDurationAllowed,
   touchProbability,
+  touchRulesFromContracts,
 } from '../src/lib/touch.js';
 
 const SIGMA = 0.0002895; // R_75-like: 0.253% ATR over a 30s bar
@@ -40,8 +42,9 @@ test('durations convert between seconds, minutes and labels', () => {
   assert.equal(formatSeconds(180), '3m');
   assert.equal(formatSeconds(3600), '1h');
   assert.deepEqual(nextExpiryRung(180), { duration: 5, unit: 'm' });
-  assert.equal(nextExpiryRung(3600), null);
-  assert.ok(TOUCH_EXPIRY_LADDER.some(r => r.unit === 's'));
+  assert.deepEqual(nextExpiryRung(3600), { duration: 2, unit: 'h' });
+  assert.ok(!TOUCH_EXPIRY_LADDER.some(r => r.unit === 's'));
+  assert.ok(TOUCH_EXPIRY_LADDER.some(r => r.unit === 't'));
   assert.ok(TOUCH_EXPIRY_LADDER.some(r => r.unit === 'm'));
 });
 
@@ -62,6 +65,51 @@ test('the venue catalogue narrows the Touch duration range', () => {
   assert.deepEqual(bounds, { minSeconds: 120, maxSeconds: 43200 });
   assert.equal(touchBoundsFromContracts({ available: [] }), null);
   assert.equal(touchBoundsFromContracts(null), null);
+});
+
+test('contracts_for rules keep tick, intraday and daily windows separate', () => {
+  const rules = touchRulesFromContracts({
+    available: [
+      { contract_type: 'ONETOUCH', expiry_type: 'tick', min_contract_duration: '5t', max_contract_duration: '10t', barrier: '+10.8752' },
+      { contract_type: 'NOTOUCH', expiry_type: 'tick', min_contract_duration: '5t', max_contract_duration: '10t', barrier: '+10.8752' },
+      { contract_type: 'ONETOUCH', expiry_type: 'intraday', min_contract_duration: '2m', max_contract_duration: '1d', barrier: '+53.3406' },
+      { contract_type: 'NOTOUCH', expiry_type: 'intraday', min_contract_duration: '2m', max_contract_duration: '1d', barrier: '+53.3406' },
+      { contract_type: 'ONETOUCH', expiry_type: 'daily', min_contract_duration: '1d', max_contract_duration: '365d', barrier: '44743.5811' },
+    ],
+  }, { tickSeconds: 2 });
+  assert.equal(rules.hasTouch, true);
+  assert.equal(rules.hasNoTouch, true);
+  assert.deepEqual(rules.windows.tick, { minSeconds: 10, maxSeconds: 20, minTicks: 5, maxTicks: 10 });
+  assert.deepEqual(rules.windows.intraday, { minSeconds: 120, maxSeconds: 86400 });
+  assert.deepEqual(rules.windows.daily, { minSeconds: 86400, maxSeconds: 31536000 });
+  assert.equal(rules.barrierDecimals, 4);
+  assert.equal(touchDurationAllowed(rules, { duration: 5, unit: 'm' }), true);
+  assert.equal(touchDurationAllowed(rules, { duration: 1, unit: 'm' }), false);
+  assert.equal(touchDurationAllowed(rules, { duration: 5, unit: 's' }), false);
+  assert.equal(touchDurationAllowed(rules, { duration: 5, unit: 't' }), true);
+  assert.equal(touchDurationAllowed(rules, { duration: 4, unit: 't' }), false);
+});
+
+test('a daily-only market plans in days and refuses intraday expiries', () => {
+  const rules = touchRulesFromContracts({
+    available: [
+      { contract_type: 'ONETOUCH', expiry_type: 'daily', min_contract_duration: '1d', max_contract_duration: '365d', barrier: '1.07326' },
+      { contract_type: 'NOTOUCH', expiry_type: 'daily', min_contract_duration: '1d', max_contract_duration: '365d', barrier: '1.07326' },
+    ],
+  });
+  assert.deepEqual(rules.windows, { daily: { minSeconds: 86400, maxSeconds: 31536000 } });
+  const plan = planTouch({ side: 'touch', price: 1.07, sigma: 0.00005, regime: 'normal', rules });
+  assert.equal(plan.ok, true);
+  assert.equal(plan.chosen.unit, 'd');
+  assert.equal(plan.chosen.type, 'daily');
+  assert.equal(touchDurationAllowed(rules, { duration: 5, unit: 'm' }), false);
+});
+
+test('a market with no Touch rows is rejected before planning', () => {
+  const rules = touchRulesFromContracts({ available: [{ contract_type: 'CALL', expiry_type: 'tick', min_contract_duration: '1t', max_contract_duration: '10t' }] });
+  assert.equal(rules.hasTouch, false);
+  assert.equal(rules.hasNoTouch, false);
+  assert.deepEqual(rules.windows, {});
 });
 
 test('ATR becomes a per-second volatility', () => {
@@ -92,7 +140,7 @@ test('the barrier is calibrated to the requested win probability', () => {
   assert.ok(noTouch > pct);
 });
 
-test('planTouch picks minutes in a normal regime and seconds in expansion', () => {
+test('planTouch picks a valid intraday expiry in every regime', () => {
   const normal = planTouch({ side: 'touch', price: 1000, sigma: SIGMA, regime: 'normal' });
   assert.equal(normal.ok, true);
   assert.ok(normal.chosen.seconds >= 60);
@@ -101,8 +149,9 @@ test('planTouch picks minutes in a normal regime and seconds in expansion', () =
 
   const fast = planTouch({ side: 'touch', price: 1000, sigma: SIGMA, regime: 'expansion' });
   assert.equal(fast.ok, true);
-  assert.ok(fast.chosen.seconds < 60);
-  assert.equal(fast.chosen.unit, 's');
+  assert.ok(fast.chosen.seconds >= 120);
+  assert.equal(fast.chosen.unit, 'm');
+  assert.equal(fast.chosen.type, 'intraday');
 });
 
 test('planTouch keeps No Touch on the minute rungs and respects bounds', () => {

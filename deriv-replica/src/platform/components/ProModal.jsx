@@ -28,6 +28,7 @@ const EMPTY_SCAN = {
   total: 0,
   scanned: 0,
   attempted: 0,
+  skipped: 0,
   qualified: 0,
   rows: [],
   ranked: [],
@@ -79,7 +80,7 @@ function ScanBar({ scan, onScan, compact = false }) {
     : scan.error
       ? scan.error
       : scan.total
-        ? `${scan.qualified} edge${scan.qualified === 1 ? '' : 's'} · ${scan.scanned}/${scan.total} markets${scan.errors?.length ? ` · ${scan.errors.length} unavailable` : ''}`
+        ? `${scan.qualified} edge${scan.qualified === 1 ? '' : 's'} · ${scan.scanned} analyzed${scan.skipped ? ` · ${scan.skipped} no Touch` : ''}${scan.errors?.length ? ` · ${scan.errors.length} unavailable` : ''}`
         : 'Waiting for the market list…';
   return (
     <section className={`pro-scanbar ${compact ? 'pro-scanbar--compact' : ''}`}>
@@ -201,6 +202,17 @@ export default function ProModal({
         },
         prob: decision.prob,
         minEdge: decision.minEdge,
+        spot: decision.price,
+        direction: decision.direction,
+        barrierPct: decision.barrierPct,
+        seconds: decision.expirySeconds,
+        barrierDecimals: decision.decimals ?? activeDecimals,
+        alternatives: decision.plan?.options || [],
+        rules: decision.rules,
+        tickSeconds: decision.tickSeconds,
+        onResult: result => {
+          if (!result?.ok) setMessage(result.error || 'Order rejected');
+        },
       });
       setMessage(`Proposal sent for ${bestRow.symbol}. The venue quote will fill the order.`);
     } catch (err) {
@@ -359,7 +371,7 @@ export default function ProModal({
                   <Metric label="Expiry" value={decision.expiryLabel} />
                   <Metric label="Model hit" value={`${(decision.prob * 100).toFixed(1)}%`} tone="is-up" />
                   <Metric label="Modelled EV" value={fmtPct(decision.ev * 100, 1)} tone={decision.ev >= 0 ? 'is-up' : 'is-down'} />
-                  <Metric label="Payout est." value={`${decision.payout.toFixed(2)}×`} />
+                  <Metric label="Venue payout" value={`${Number(decision.quote?.multiple ?? decision.payout ?? 0).toFixed(2)}×`} />
                 </div>
                 <div className="pro-rationale">
                   <h4>Why this ticket</h4>
@@ -391,7 +403,7 @@ export default function ProModal({
                     </label>
                   ) : null}
                   <div className="pro-actions">
-                    <button type="button" className="btn btn--primary" onClick={place} disabled={!connected || (real && !allowReal) || !(Number(stake) > 0)}>
+                    <button type="button" className="btn btn--primary" onClick={place} disabled={!trade || !connected || (real && !allowReal) || !(Number(stake) >= 0.35)}>
                       <Icon name="zap" size={14} /> Trade this decision
                     </button>
                     <button type="button" className="btn btn--soft" onClick={refresh} disabled={scan.scanning}>
@@ -413,7 +425,8 @@ export default function ProModal({
                       : 'No open market currently clears the confidence and expected-value gates. Pro will not force a trade.'}
                 </p>
                 <div className="pro-scan-summary">
-                  <div><span>Markets</span><strong>{scan.scanned}/{scan.total}</strong></div>
+                  <div><span>Touch markets</span><strong>{Math.max(0, scan.attempted - scan.skipped)}/{Math.max(0, scan.total - scan.skipped)}</strong></div>
+                  {scan.skipped ? <div><span>No Touch</span><strong>{scan.skipped}</strong></div> : null}
                   <div><span>Edges</span><strong>{scan.qualified}</strong></div>
                   <div><span>First</span><strong>{firstEdge ? `${firstEdge.symbol} · ${firstEdge.label}` : '—'}</strong></div>
                 </div>
@@ -569,7 +582,7 @@ export default function ProModal({
 
           <div className="settings-about">
             <Icon name="warning" size={15} />
-            <span>Autotrading scans all open markets and takes the first edge that clears the gates. It is session-only and stops on account change, logout, the trade cap, the session loss cap or two consecutive losses. It is still a statistical filter, not a guarantee.</span>
+            <span>Autotrading scans every open market that offers Touch / No Touch and takes the first edge that clears the gates. It is session-only and stops on account change, logout, the trade cap, the session loss cap or two consecutive losses. It is still a statistical filter, not a guarantee.</span>
           </div>
         </div>
       ) : null}

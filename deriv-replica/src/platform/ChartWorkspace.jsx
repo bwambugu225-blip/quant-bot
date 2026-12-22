@@ -304,6 +304,7 @@ export default function ChartWorkspace() {
         onClose={() => setBrokerOpen(false)}
         broker={broker}
         symbolInfo={d.symbolInfo}
+        contracts={d.contracts}
         lastPrice={d.lastPrice}
         decimals={d.decimals}
         timeframeId={d.timeframeId}

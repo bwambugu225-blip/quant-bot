@@ -72,6 +72,7 @@ function validAlerts(list) {
 export function useMarketData() {
   const feed = React.useMemo(() => marketFeed(), []);
   const [symbols, setSymbols] = React.useState([]);
+  const [contracts, setContracts] = React.useState(null);
   const [status, setStatus] = React.useState(feed.status());
   const [symbol, setSymbolState] = React.useState(() => read(LS.symbol, 'R_75'));
   const [timeframeId, setTimeframeState] = React.useState(() => read(LS.tf, '5m'));
@@ -100,6 +101,16 @@ export function useMarketData() {
   const watchFlush = React.useRef(null);
   const toastTimer = React.useRef(null);
   const logSeq = React.useRef(0);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    setContracts(null);
+    if (!symbol || !feed.contractsFor) return undefined;
+    feed.contractsFor(symbol)
+      .then(next => { if (!cancelled) setContracts(next); })
+      .catch(() => { if (!cancelled) setContracts(null); });
+    return () => { cancelled = true; };
+  }, [feed, symbol, status]);
 
   React.useEffect(() => { watchRef.current = watch; }, [watch]);
   React.useEffect(() => { alertsRef.current = alerts; }, [alerts]);
@@ -452,6 +463,7 @@ export function useMarketData() {
     symbols,
     symbol,
     symbolInfo,
+    contracts,
     decimals,
     timeframeId,
     theme,

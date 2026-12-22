@@ -135,14 +135,14 @@ test('a normal tape produces one Touch candidate with a minute expiry', () => {
   assert.match(c.reason, /TOUCH/);
 });
 
-test('an expanding tape picks a seconds expiry; compression picks No Touch', () => {
+test('an expanding tape stays on a valid minute expiry; compression picks No Touch', () => {
   const fast = candidatesForMarket({
     symbol: 'R_75', price: 1000, pip: 4, tickSeconds: 2, now: NOW,
     pulse: pulse({ regime: 'expansion' }),
   });
   assert.equal(fast.length, 1);
-  assert.ok(fast[0].expirySeconds < 60, `expected seconds, got ${fast[0].expiryLabel}`);
-  assert.equal(fast[0].unit, 's');
+  assert.ok(fast[0].expirySeconds >= 120, `expected minutes, got ${fast[0].expiryLabel}`);
+  assert.equal(fast[0].unit, 'm');
 
   const quiet = candidatesForMarket({
     symbol: 'R_75', price: 1000, pip: 4, tickSeconds: 2, now: NOW,

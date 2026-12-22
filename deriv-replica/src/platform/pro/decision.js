@@ -277,10 +277,12 @@ export function buildProDecision({
   mode = 'auto',
   minConfidence = 65,
   minEdge = 0.04,
-  payoutTouch = 1.75,
-  payoutNoTouch = 1.35,
+  payoutTouch = 1.6,
+  payoutNoTouch = 1.3,
   minPct,
   maxPct,
+  contracts = null,
+  tickSeconds = 1,
 } = {}) {
   const insights = buildInsights({ analysis, multi, lastPrice, decimals, timeframeId });
   if (!insights.ready) return standAside(insights, 'warming-up');
@@ -316,6 +318,8 @@ export function buildProDecision({
       minEdge: edgeFloor,
       minPct: side === 'no_touch' ? Math.max(Number(minPct) || 0, 0.5) : minPct,
       maxPct,
+      rules: contracts || undefined,
+      tickSeconds,
     });
     if (!plan?.ok || !plan.chosen) return;
     const barrier = barrierFromPercent(price, direction, plan.pct, decimals);
@@ -333,7 +337,7 @@ export function buildProDecision({
     const candidateScore = confidence * 0.6 + plan.chosen.prob * 100 * 0.25 + Math.max(0, plan.chosen.ev * 100) * 0.15;
     const warnings = [...insights.warnings];
     if (plan.chosen.prob < 0.6) warnings.push('Model hit rate is near the bottom of the probability band.');
-    if (plan.chosen.seconds < 60) warnings.push('Seconds expiry: fast resolution, higher timing risk.');
+    if (plan.chosen.seconds < 120) warnings.push('Short expiry: fast resolution, higher timing risk.');
     if (side === 'touch' && insights.regime === 'compression') warnings.push('Touch in compression needs an immediate move.');
     if (confidence < floor) warnings.push(`Confidence ${confidence}% is below the ${floor}% floor.`);
     if (plan.chosen.ev < edgeFloor) warnings.push(`Modelled EV ${(plan.chosen.ev * 100).toFixed(1)}% is below the ${(edgeFloor * 100).toFixed(0)}% gate.`);
@@ -354,6 +358,8 @@ export function buildProDecision({
       barrierPct: plan.pct,
       duration: plan.chosen.duration,
       unit: plan.chosen.unit,
+      expirySeconds: plan.chosen.seconds,
+      expiryType: plan.chosen.type,
       expiryLabel: plan.chosen.label,
       prob: plan.chosen.prob,
       ev: plan.chosen.ev,
@@ -362,6 +368,7 @@ export function buildProDecision({
       grade: confidenceGrade(confidence),
       score: candidateScore,
       plan,
+      rules: plan.rules || contracts,
       rationale,
       warnings,
     });
@@ -405,12 +412,17 @@ export function buildProDecision({
     regime: insights.regime,
     atrPct: insights.atrPct,
     price,
+    decimals,
+    sigma,
+    tickSeconds,
     symbol: symbolInfo?.symbol || null,
     timeframeId,
     minConfidence: floor,
     minEdge: edgeFloor,
     insights,
     candidates,
+    rules: best.rules || contracts,
+    contracts,
     generatedAt: Date.now(),
   };
 }

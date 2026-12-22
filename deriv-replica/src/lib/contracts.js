@@ -18,14 +18,17 @@ export const TOUCH_SIDES = [
 ];
 
 export const TOUCH_UNITS = [
+  { id: 't', label: 'Ticks' },
   { id: 'm', label: 'Minutes' },
   { id: 'h', label: 'Hours' },
   { id: 'd', label: 'Days' },
 ];
 
-// Seconds are valid for short-expiry Touch contracts; the autopilot uses them
-// when the volatility model says the barrier can be reached quickly.
-export const TOUCH_UNIT_IDS = ['s', 'm', 'h', 'd'];
+// Deriv Touch/No Touch accepts tick, minute, hour and day expiries. Seconds are
+// not an offered duration; the builder converts a legacy seconds request to
+// whole minutes so a stale caller cannot send an invalid proposal.
+export const TOUCH_UNIT_IDS = ['t', 'm', 'h', 'd'];
+export const MIN_TOUCH_STAKE = 0.35;
 
 export const TRADE_MODES = [
   { id: 'touch', label: 'Touch / No Touch' },
@@ -199,14 +202,28 @@ export function multiplierLimitFromPrices({ side, entry, stop, target, stake, mu
 }
 
 export function buildTouchProposal({ side, barrier, stake, duration, unit, symbol, currency = CURRENCY }) {
+  const amount = +(+stake).toFixed(2);
+  if (!(amount >= MIN_TOUCH_STAKE)) throw new Error(`Stake must be at least ${MIN_TOUCH_STAKE}`);
+  if (!(Number(barrier) > 0)) throw new Error('Barrier is invalid');
+
+  let durationUnit = String(unit || '').toLowerCase();
+  let durationValue = Math.max(1, Math.round(+duration || 5));
+  if (durationUnit === 's') {
+    durationValue = Math.max(2, Math.ceil(durationValue / 60));
+    durationUnit = 'm';
+  } else if (!TOUCH_UNIT_IDS.includes(durationUnit)) {
+    durationUnit = 'm';
+  }
+  if (durationUnit === 't') durationValue = Math.min(10, Math.max(5, durationValue));
+
   return {
     contract_type: touchContract(side),
     underlying_symbol: symbol,
-    amount: +(+stake).toFixed(2),
+    amount,
     basis: 'stake',
     currency,
-    duration: Math.max(1, Math.round(+duration || 5)),
-    duration_unit: TOUCH_UNIT_IDS.includes(unit) ? unit : 'm',
+    duration: durationValue,
+    duration_unit: durationUnit,
     barrier: String(barrier),
   };
 }

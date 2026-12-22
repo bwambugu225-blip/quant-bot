@@ -6,6 +6,7 @@
 // share a stream without multiplying the venue's request rate.
 import { barFromOhlc, decimalsFromPip, toBar, toBars, weekly } from './candles.js';
 import { timeframe } from './periods.js';
+import { tickSecondsFor, touchRulesFromContracts } from '../lib/touch.js';
 
 export const PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public';
 
@@ -22,6 +23,7 @@ export class MarketFeed {
     this.candleSubs = new Map();
     this.tickSubs = new Map();
     this.candleCache = new Map();
+    this.contractCache = new Map();
     this.symbols = [];
     this.symbolMap = new Map();
     this.handlers = new Map();
@@ -311,6 +313,21 @@ export class MarketFeed {
     if (bars.length > count) bars = bars.slice(-count);
     this.candleCache.set(key, { at: Date.now(), bars });
     return bars;
+  }
+
+  async contractsFor(symbol, { force = false, tickSeconds = null } = {}) {
+    const key = String(symbol || '');
+    if (!key) return null;
+    const hit = this.contractCache.get(key);
+    if (!force && hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data;
+    const res = await this.request({ contracts_for: key }, 15000);
+    const data = {
+      ...touchRulesFromContracts(res.contracts_for, { tickSeconds: tickSeconds ?? tickSecondsFor(key) }),
+      symbol: key,
+      at: Date.now(),
+    };
+    this.contractCache.set(key, { at: Date.now(), data });
+    return data;
   }
 
   async getCandlesBefore(symbol, tfId, beforeTimestamp, count = 400) {

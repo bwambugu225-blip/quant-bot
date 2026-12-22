@@ -1,5 +1,6 @@
 import { analyze } from '../analysis.js';
 import { buildProDecision } from './decision.js';
+import { TOUCH_MODEL_SHRINK, tickSecondsFor, touchProbability } from '../../lib/touch.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -28,6 +29,20 @@ export function scanUniverse(symbols = []) {
     .sort((a, b) => marketRank(a) - marketRank(b));
 }
 
+async function getContractsWithRetry(feed, symbol, tickSeconds) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await feed.contractsFor(symbol, { tickSeconds });
+    } catch (err) {
+      lastError = err;
+      if (!/rate limit/i.test(err.message || '') || attempt === 2) throw err;
+      await sleep(1000 * (attempt + 1));
+    }
+  }
+  throw lastError || new Error('Could not load contracts');
+}
+
 async function getCandlesWithRetry(feed, symbol, timeframeId, count) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -40,6 +55,81 @@ async function getCandlesWithRetry(feed, symbol, timeframeId, count) {
     }
   }
   throw lastError || new Error('Could not load candles');
+}
+
+function modelledProbability(decision, seconds) {
+  if (!(decision?.sigma > 0) || !(decision?.barrierPct > 0) || !(seconds > 0)) return null;
+  const raw = touchProbability(decision.barrierPct, decision.sigma, seconds);
+  const modelled = decision.side === 'touch' ? raw : 1 - raw;
+  return +(0.5 + (modelled - 0.5) * TOUCH_MODEL_SHRINK).toFixed(4);
+}
+
+async function quoteDecision(feed, decision, symbol) {
+  if (!feed?.request || decision.action !== 'trade' || !decision.plan?.chosen) return null;
+  const chosen = decision.plan.chosen;
+  const options = [
+    chosen,
+    ...(decision.plan.options || []).filter(o => Number(o.seconds) > Number(chosen.seconds)),
+  ].slice(0, 3);
+  let lastError = null;
+
+  for (let barrierAttempt = 0; barrierAttempt < 2; barrierAttempt += 1) {
+    for (const option of options) {
+      try {
+        const msg = await feed.request({
+          proposal: 1,
+          amount: 1,
+          basis: 'stake',
+          currency: 'USD',
+          contract_type: decision.side === 'touch' ? 'ONETOUCH' : 'NOTOUCH',
+          underlying_symbol: symbol,
+          duration: option.duration,
+          duration_unit: option.unit,
+          barrier: String(decision.barrier),
+        }, 15000);
+        const proposal = msg.proposal;
+        if (!proposal) throw new Error('No proposal returned');
+        const ask = Number(proposal.ask_price) || 0;
+        const payout = Number(proposal.payout) || 0;
+        if (!(ask > 0) || !(payout > 0)) throw new Error('Quote has no payout');
+        const multiple = payout / ask;
+        const prob = modelledProbability(decision, option.seconds);
+        if (prob != null) decision.prob = prob;
+        const ev = multiple != null && decision.prob != null ? decision.prob * multiple - 1 : null;
+        if (decision.plan?.chosen) {
+          decision.plan.chosen.prob = decision.prob;
+          decision.plan.chosen.ev = ev;
+        }
+        if (option !== chosen) {
+          decision.duration = option.duration;
+          decision.unit = option.unit;
+          decision.expirySeconds = option.seconds;
+          decision.expiryLabel = option.label;
+          decision.expiryType = option.type;
+          decision.plan.chosen = option;
+        }
+        return { ask, payout, multiple, ev, error: null };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    const text = lastError?.message || '';
+    const canWiden = barrierAttempt === 0
+      && decision.price > 0
+      && decision.barrierPct > 0
+      && decision.direction
+      && /barrier|offers no return/i.test(text);
+    if (!canWiden) break;
+    const pct = Math.min(2, Math.max(decision.barrierPct * 1.5, decision.barrierPct + 0.05));
+    const distance = decision.price * pct / 100;
+    const decimals = Number.isInteger(decision.decimals) ? decision.decimals : 2;
+    decision.barrierPct = +pct.toFixed(3);
+    decision.barrier = +(decision.direction === 'below'
+      ? decision.price - distance
+      : decision.price + distance).toFixed(decimals);
+    if (decision.plan) decision.plan.pct = decision.barrierPct;
+  }
+  return { ask: null, payout: null, multiple: null, ev: null, error: lastError?.message || 'Quote rejected' };
 }
 
 export function rankScans(rows = []) {
@@ -71,12 +161,37 @@ export async function scanMarkets({
   const universe = scanUniverse(symbols);
   const rows = [];
   const errors = [];
+  let skipped = 0;
+  let attempted = 0;
   let first = null;
 
   for (let i = 0; i < universe.length; i += 1) {
     if (shouldStop?.()) break;
     const info = universe[i];
+    attempted = i + 1;
     try {
+      const tickSeconds = tickSecondsFor(info.symbol);
+      const contracts = feed.contractsFor
+        ? await getContractsWithRetry(feed, info.symbol, tickSeconds)
+        : null;
+      if (contracts && !contracts.hasTouch) {
+        skipped += 1;
+        onProgress?.({
+          scanning: true,
+          scanned: rows.length,
+          attempted,
+          total: universe.length,
+          skipped,
+          qualified: rankScans(rows).length,
+          rows: rows.slice(),
+          ranked: rankScans(rows),
+          best: rankScans(rows)[0] || null,
+          errors: errors.slice(),
+          first,
+        });
+        if (gapMs) await sleep(gapMs);
+        continue;
+      }
       const candles = await getCandlesWithRetry(feed, info.symbol, timeframeId, count);
       if (!Array.isArray(candles) || candles.length < 60) throw new Error('Not enough candles');
       const analysis = analyze(candles, { pip: info.decimals ?? 2 });
@@ -86,17 +201,37 @@ export async function scanMarkets({
         multi: { scanOnly: true },
         symbolInfo: info,
         lastPrice,
-        decimals: info.decimals ?? 2,
+        decimals: contracts?.barrierDecimals ?? info.decimals ?? 2,
         timeframeId,
         mode,
         minConfidence,
         minEdge,
+        contracts,
+        tickSeconds,
       });
+      let quote = null;
+      if (decision.action === 'trade') {
+        quote = await quoteDecision(feed, decision, info.symbol);
+        if (quote?.error) {
+          decision.action = 'stand-aside';
+          decision.reason = 'quote-unavailable';
+          decision.quote = quote;
+        } else if (quote && quote.ev != null && quote.ev < Number(minEdge || 0)) {
+          decision.action = 'stand-aside';
+          decision.reason = 'thin-quote-edge';
+          decision.ev = quote.ev;
+          decision.quote = quote;
+        } else if (quote) {
+          decision.ev = quote.ev;
+          decision.quote = quote;
+        }
+      }
       const row = {
         symbol: info.symbol,
         name: info.name || info.symbol,
         symbolInfo: info,
-        decimals: info.decimals ?? 2,
+        decimals: contracts?.barrierDecimals ?? info.decimals ?? 2,
+        contracts,
         lastPrice,
         analysis,
         decision,
@@ -108,6 +243,7 @@ export async function scanMarkets({
         grade: decision.grade,
         ev: decision.ev ?? null,
         prob: decision.prob ?? null,
+        quote: decision.quote || null,
         barrierPct: decision.barrierPct ?? null,
         expiryLabel: decision.expiryLabel || null,
         at: Date.now(),
@@ -124,8 +260,9 @@ export async function scanMarkets({
     onProgress?.({
       scanning: true,
       scanned: rows.length,
-      attempted: i + 1,
+      attempted,
       total: universe.length,
+      skipped,
       qualified: rankedSoFar.length,
       rows: rows.slice(),
       ranked: rankedSoFar,
@@ -142,7 +279,8 @@ export async function scanMarkets({
     timeframeId,
     total: universe.length,
     scanned: rows.length,
-    attempted: Math.min(universe.length, rows.length + errors.length),
+    attempted,
+    skipped,
     qualified: ranked.length,
     rows,
     ranked,

@@ -14,29 +14,62 @@
 // ladder when it is available; otherwise the desk's own bounds apply.
 
 const UNIT_SECONDS = { s: 1, m: 60, h: 3600, d: 86400 };
+const DURATION_UNITS = ['s', 'm', 'h', 'd', 't'];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // Expected high-low range of a driftless Brownian bar is 2σ√(2/π) ≈ 1.596σ.
 export const RANGE_TO_SIGMA = 2 * Math.sqrt(2 / Math.PI);
 
-// The desk's default ladder. Seconds are real options: a fast market with a
-// near barrier resolves sooner than a quiet one with a far barrier.
+// The desk's fallback ladder. The live `contracts_for` catalogue overrides
+// this per market; Touch/No Touch never accepts seconds on Deriv.
 export const TOUCH_EXPIRY_LADDER = Object.freeze([
-  { duration: 15, unit: 's' },
-  { duration: 30, unit: 's' },
-  { duration: 45, unit: 's' },
-  { duration: 60, unit: 's' },
+  { duration: 5, unit: 't' },
+  { duration: 6, unit: 't' },
+  { duration: 7, unit: 't' },
+  { duration: 8, unit: 't' },
+  { duration: 9, unit: 't' },
+  { duration: 10, unit: 't' },
   { duration: 2, unit: 'm' },
   { duration: 3, unit: 'm' },
   { duration: 5, unit: 'm' },
   { duration: 10, unit: 'm' },
   { duration: 15, unit: 'm' },
   { duration: 30, unit: 'm' },
-  { duration: 60, unit: 'm' },
+  { duration: 1, unit: 'h' },
+  { duration: 2, unit: 'h' },
+  { duration: 4, unit: 'h' },
+  { duration: 8, unit: 'h' },
+  { duration: 12, unit: 'h' },
+  { duration: 24, unit: 'h' },
+  { duration: 1, unit: 'd' },
+  { duration: 2, unit: 'd' },
+  { duration: 7, unit: 'd' },
+  { duration: 14, unit: 'd' },
+  { duration: 21, unit: 'd' },
+  { duration: 28, unit: 'd' },
+  { duration: 30, unit: 'd' },
+  { duration: 60, unit: 'd' },
+  { duration: 90, unit: 'd' },
+  { duration: 180, unit: 'd' },
+  { duration: 365, unit: 'd' },
 ]);
 
-export const TOUCH_MIN_SECONDS = 15;
-export const TOUCH_MAX_SECONDS = 3600;
+export const TOUCH_MIN_SECONDS = 5;
+export const TOUCH_MAX_SECONDS = 31536000;
+
+// A synthetic-index fallback. Real markets always come from `contracts_for`.
+export const DEFAULT_TOUCH_RULES = Object.freeze({
+  hasTouch: true,
+  hasNoTouch: true,
+  windows: {
+    tick: { minTicks: 5, maxTicks: 10 },
+    intraday: { minSeconds: 120, maxSeconds: 86400 },
+    daily: { minSeconds: 86400, maxSeconds: 31536000 },
+  },
+  minSeconds: 5,
+  maxSeconds: 31536000,
+  barrierDecimals: null,
+});
 
 // Horizon used to calibrate the barrier before the ladder scan. Expansion
 // resolves in seconds, compression needs minutes.
@@ -57,7 +90,7 @@ export const TOUCH_PROB_BAND = Object.freeze({ touch: [0.55, 0.85], no_touch: [0
 // upper bound on the real hit rate.
 export const TOUCH_MODEL_SHRINK = 0.95;
 
-export const TOUCH_MIN_PCT = 0.01;
+export const TOUCH_MIN_PCT = 0.1;
 export const TOUCH_MAX_PCT = 2;
 
 // ── normal distribution ────────────────────────────────────────────────────
@@ -124,11 +157,14 @@ export function normInv(p) {
 
 // ── durations ──────────────────────────────────────────────────────────────
 export function normalizeUnit(unit) {
-  return UNIT_SECONDS[unit] ? unit : 'm';
+  const u = String(unit || '').toLowerCase();
+  return DURATION_UNITS.includes(u) ? u : 'm';
 }
 
-export function expirySeconds({ duration, unit } = {}) {
-  return Math.max(1, Math.round(Number(duration) || 0)) * UNIT_SECONDS[normalizeUnit(unit)];
+export function expirySeconds({ duration, unit, tickSeconds = 1 } = {}) {
+  const u = normalizeUnit(unit);
+  const scale = u === 't' ? Math.max(1, Number(tickSeconds) || 1) : UNIT_SECONDS[u];
+  return Math.max(1, Math.round(Number(duration) || 0)) * scale;
 }
 
 export function expiryLabel({ duration, unit } = {}) {
@@ -139,22 +175,47 @@ export function formatSeconds(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.round(s / 60)}m`;
-  return `${(s / 3600).toFixed(s % 3600 ? 1 : 0)}h`;
+  if (s < 86400) return `${(s / 3600).toFixed(s % 3600 ? 1 : 0)}h`;
+  return `${(s / 86400).toFixed(s % 86400 ? 1 : 0)}d`;
 }
 
-export function nextExpiryRung(seconds) {
+export function nextExpiryRung(seconds, ladder = TOUCH_EXPIRY_LADDER, tickSeconds = 1) {
   const s = Math.max(0, Number(seconds) || 0);
-  return TOUCH_EXPIRY_LADDER.find(r => expirySeconds(r) > s) || null;
+  return ladder.find(r => expirySeconds({ ...r, tickSeconds }) > s) || null;
 }
 
 // Parse the `min_contract_duration` / `max_contract_duration` strings the
-// venue returns, e.g. "15s", "2m", "1h", "1d".
-export function parseDurationSeconds(text) {
-  if (typeof text === 'number') return Number.isFinite(text) ? text : null;
+// venue returns, e.g. "15s", "2m", "1h", "1d", "5t".
+export function parseDurationDescriptor(text) {
   if (typeof text !== 'string') return null;
-  const m = /^\s*(\d+(?:\.\d+)?)\s*([smhd])?\s*$/i.exec(text);
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([smhdt])?\s*$/i.exec(text);
   if (!m) return null;
-  return Number(m[1]) * (m[2] ? UNIT_SECONDS[m[2].toLowerCase()] : 1);
+  const unit = (m[2] || 's').toLowerCase();
+  if (!DURATION_UNITS.includes(unit)) return null;
+  return { duration: Number(m[1]), unit };
+}
+
+export function parseDurationSeconds(text, tickSeconds = 1) {
+  if (typeof text === 'number') return Number.isFinite(text) ? text : null;
+  const d = parseDurationDescriptor(text);
+  if (!d) return null;
+  if (d.unit === 't') return d.duration * (Number(tickSeconds) || 1);
+  return d.duration * UNIT_SECONDS[d.unit];
+}
+
+function descriptorSeconds(descriptor, tickSeconds = 1) {
+  if (!descriptor) return null;
+  if (descriptor.unit === 't') return descriptor.duration * (Number(tickSeconds) || 1);
+  return descriptor.duration * UNIT_SECONDS[descriptor.unit];
+}
+
+function barrierDecimalsFromSample(rows) {
+  for (const row of rows) {
+    const raw = String(row?.barrier || '').replace(/^[+-]/, '');
+    if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) continue;
+    return raw.includes('.') ? raw.split('.')[1].length : 0;
+  }
+  return null;
 }
 
 // The intersection of the ONETOUCH and NOTOUCH duration ranges. `contracts_for`
@@ -171,6 +232,84 @@ export function touchBoundsFromContracts(contracts) {
   const maxSeconds = maxs.length ? Math.min(...maxs) : TOUCH_MAX_SECONDS;
   if (!(maxSeconds > 0) || minSeconds > maxSeconds) return null;
   return { minSeconds, maxSeconds };
+}
+
+// Full execution rules for one symbol. This is deliberately keyed by the
+// venue's `expiry_type`: tick, intraday and daily windows have different
+// duration units and a market may offer only one of them.
+export function touchRulesFromContracts(contracts, { tickSeconds = 1 } = {}) {
+  if (contracts && contracts.windows && typeof contracts.hasTouch === 'boolean') return contracts;
+  const available = Array.isArray(contracts?.available) ? contracts.available : [];
+  const rows = available.filter(r => r && (r.contract_type === 'ONETOUCH' || r.contract_type === 'NOTOUCH'));
+  if (!rows.length) {
+    return { hasTouch: false, hasNoTouch: false, windows: {}, minSeconds: null, maxSeconds: null, barrierDecimals: null, rows: [] };
+  }
+
+  const windows = {};
+  for (const row of rows) {
+    const min = parseDurationDescriptor(row.min_contract_duration);
+    const max = parseDurationDescriptor(row.max_contract_duration);
+    if (!min || !max) continue;
+    const minSeconds = descriptorSeconds(min, tickSeconds);
+    const maxSeconds = descriptorSeconds(max, tickSeconds);
+    if (!(minSeconds > 0) || !(maxSeconds >= minSeconds)) continue;
+    const type = row.expiry_type || (min.unit === 't' ? 'tick' : min.unit === 'd' ? 'daily' : 'intraday');
+    const prev = windows[type] || { minSeconds: 0, maxSeconds: Infinity };
+    windows[type] = {
+      minSeconds: Math.max(prev.minSeconds, minSeconds),
+      maxSeconds: Math.min(prev.maxSeconds, maxSeconds),
+      ...(type === 'tick' ? { minTicks: min.duration, maxTicks: max.duration } : {}),
+    };
+  }
+  for (const [type, window] of Object.entries(windows)) {
+    if (window.maxSeconds < window.minSeconds) delete windows[type];
+  }
+  const values = Object.values(windows);
+  if (!values.length) {
+    return { hasTouch: false, hasNoTouch: false, windows: {}, minSeconds: null, maxSeconds: null, barrierDecimals: null, rows };
+  }
+  return {
+    hasTouch: rows.some(r => r.contract_type === 'ONETOUCH'),
+    hasNoTouch: rows.some(r => r.contract_type === 'NOTOUCH'),
+    windows,
+    minSeconds: Math.min(...values.map(w => w.minSeconds)),
+    maxSeconds: Math.max(...values.map(w => w.maxSeconds)),
+    barrierDecimals: barrierDecimalsFromSample(rows),
+    rows,
+  };
+}
+
+export function tickSecondsFor(symbol) {
+  return /^1HZ/i.test(String(symbol || '')) ? 1 : 2;
+}
+
+export function buildTouchLadder(rules = DEFAULT_TOUCH_RULES, tickSeconds = 1) {
+  const rungs = [];
+  const windows = rules?.windows || {};
+  if (windows.tick) {
+    const lo = Math.max(1, Math.ceil(Number(windows.tick.minTicks) || 5));
+    const hi = Math.min(10, Math.floor(Number(windows.tick.maxTicks) || 10));
+    for (let ticks = lo; ticks <= hi; ticks++) {
+      rungs.push({ duration: ticks, unit: 't', seconds: ticks * (Number(tickSeconds) || 1), type: 'tick' });
+    }
+  }
+  if (windows.intraday) {
+    const seconds = [120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 43200, 86400];
+    for (const sec of seconds) {
+      if (sec < windows.intraday.minSeconds || sec > windows.intraday.maxSeconds) continue;
+      const unit = sec >= 3600 && sec % 3600 === 0 ? 'h' : 'm';
+      rungs.push({ duration: sec / UNIT_SECONDS[unit], unit, seconds: sec, type: 'intraday' });
+    }
+  }
+  if (windows.daily) {
+    const days = [1, 2, 7, 14, 21, 28, 30, 60, 90, 180, 365];
+    for (const d of days) {
+      const sec = d * UNIT_SECONDS.d;
+      if (sec < windows.daily.minSeconds || sec > windows.daily.maxSeconds) continue;
+      rungs.push({ duration: d, unit: 'd', seconds: sec, type: 'daily' });
+    }
+  }
+  return rungs.length ? rungs : TOUCH_EXPIRY_LADDER.map(r => ({ ...r, seconds: expirySeconds({ ...r, tickSeconds }) }));
 }
 
 // ── probability and barrier ────────────────────────────────────────────────
@@ -200,6 +339,21 @@ export function barrierPctFor({ side, sigma, seconds, targetProb }) {
 // Choose the barrier and the expiry together. The barrier is calibrated at the
 // regime's horizon, then the ladder scan takes the shortest expiry that keeps
 // the modelled win probability inside the band and the EV above the gate.
+export function touchDurationAllowed(rules, { duration, unit } = {}, tickSeconds = 1) {
+  const execution = rules?.available ? touchRulesFromContracts(rules, { tickSeconds }) : rules;
+  if (!execution?.windows) return true;
+  const seconds = expirySeconds({ duration, unit, tickSeconds });
+  const normalized = normalizeUnit(unit);
+  const type = normalized === 't' ? 'tick' : normalized === 'd' ? 'daily' : 'intraday';
+  const window = execution.windows[type];
+  if (!window) return false;
+  if (type === 'tick' && window.minTicks != null && window.maxTicks != null) {
+    const ticks = Number(duration);
+    return ticks >= window.minTicks && ticks <= window.maxTicks;
+  }
+  return seconds >= window.minSeconds && seconds <= window.maxSeconds;
+}
+
 export function planTouch({
   side = 'touch',
   price,
@@ -208,14 +362,30 @@ export function planTouch({
   confidence = 0,
   payout = side === 'touch' ? 1.75 : 1.35,
   minEdge = 0.04,
-  minSeconds = TOUCH_MIN_SECONDS,
-  maxSeconds = TOUCH_MAX_SECONDS,
+  minSeconds = null,
+  maxSeconds = null,
   minPct = TOUCH_MIN_PCT,
   maxPct = TOUCH_MAX_PCT,
-  ladder = TOUCH_EXPIRY_LADDER,
+  rules = DEFAULT_TOUCH_RULES,
+  tickSeconds = 1,
+  ladder = null,
 } = {}) {
   if (!(Number(price) > 0) || !(Number(sigma) > 0)) return null;
-  const targetSeconds = REGIME_HORIZON_SEC[regime] ?? REGIME_HORIZON_SEC.normal;
+  const execution = rules?.available
+    ? touchRulesFromContracts(rules, { tickSeconds })
+    : (rules || DEFAULT_TOUCH_RULES);
+  const sideSupported = side === 'touch' ? execution.hasTouch !== false : execution.hasNoTouch !== false;
+  if (!sideSupported) {
+    return {
+      side, pct: null, options: [], chosen: null, ok: false,
+      reason: `${side === 'touch' ? 'Touch' : 'No Touch'} is not offered on this market.`,
+      rules: execution,
+    };
+  }
+
+  const floor = Math.max(1, Number(minSeconds) || execution.minSeconds || TOUCH_MIN_SECONDS);
+  const ceiling = Math.min(TOUCH_MAX_SECONDS, Number(maxSeconds) || execution.maxSeconds || TOUCH_MAX_SECONDS);
+  const targetSeconds = Math.max(REGIME_HORIZON_SEC[regime] ?? REGIME_HORIZON_SEC.normal, floor);
   const targetProb = TOUCH_TARGET_PROB[side] ?? TOUCH_TARGET_PROB.touch;
   const pct = +clamp(
     barrierPctFor({ side, sigma, seconds: targetSeconds, targetProb }),
@@ -223,12 +393,13 @@ export function planTouch({
     Number(maxPct) || TOUCH_MAX_PCT,
   ).toFixed(3);
   const [lo, hi] = TOUCH_PROB_BAND[side] || TOUCH_PROB_BAND.touch;
-  const floor = Math.max(TOUCH_MIN_SECONDS, Number(minSeconds) || 0);
-  const ceiling = Math.min(TOUCH_MAX_SECONDS, Number(maxSeconds) || TOUCH_MAX_SECONDS);
+  const rungs = ladder || buildTouchLadder(execution, tickSeconds);
 
   const options = [];
-  for (const rung of ladder) {
-    const seconds = expirySeconds(rung);
+  for (const rung of rungs) {
+    const seconds = Number(rung.seconds) > 0
+      ? Number(rung.seconds)
+      : expirySeconds({ ...rung, tickSeconds });
     if (seconds < floor || seconds > ceiling) continue;
     const raw = touchProbability(pct, sigma, seconds);
     const modelled = side === 'touch' ? raw : 1 - raw;
@@ -238,6 +409,7 @@ export function planTouch({
       duration: rung.duration,
       unit: rung.unit,
       seconds,
+      type: rung.type || (rung.unit === 't' ? 'tick' : rung.unit === 'd' ? 'daily' : 'intraday'),
       label: expiryLabel(rung),
       rawProb: +modelled.toFixed(4),
       prob: +prob.toFixed(4),
@@ -258,6 +430,7 @@ export function planTouch({
     chosen: best,
     ok: !!best,
     confidence,
+    rules: execution,
     reason: best
       ? `${side === 'touch' ? 'TOUCH' : 'NO TOUCH'} ${pct}% from spot · ${best.label} · ${(best.prob * 100).toFixed(1)}% model hit · EV ${(best.ev * 100).toFixed(0)}%`
       : `No ${side === 'touch' ? 'touch' : 'no-touch'} expiry in the ${formatSeconds(floor)}–${formatSeconds(ceiling)} window clears the ${(minEdge * 100).toFixed(0)}% edge gate at ${pct}%.`,

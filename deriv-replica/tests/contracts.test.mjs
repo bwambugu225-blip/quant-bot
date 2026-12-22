@@ -11,7 +11,7 @@ test('the touch family maps to the Deriv contract types', () => {
   assert.equal(touchContract('touch'), 'ONETOUCH');
   assert.equal(touchContract('no_touch'), 'NOTOUCH');
   assert.equal(touchContract('nonsense'), 'ONETOUCH');
-  assert.deepEqual(TOUCH_UNITS.map(u => u.id), ['m', 'h', 'd']);
+  assert.deepEqual(TOUCH_UNITS.map(u => u.id), ['t', 'm', 'h', 'd']);
 });
 
 test('a barrier sits the chosen distance above or below spot, rounded to pip', () => {
@@ -53,12 +53,16 @@ test('buildTouchProposal carries the barrier, duration and stake', () => {
   assert.equal(p.basis, 'stake');
 });
 
-test('buildTouchProposal accepts a seconds expiry and rejects an unknown unit', () => {
+test('buildTouchProposal converts legacy seconds and rejects an unknown unit', () => {
   const fast = buildTouchProposal({ side: 'touch', barrier: 1000.2, stake: 0.35, duration: 45, unit: 's', symbol: 'R_75' });
-  assert.equal(fast.duration, 45);
-  assert.equal(fast.duration_unit, 's');
+  assert.equal(fast.duration, 2);
+  assert.equal(fast.duration_unit, 'm');
   const fallback = buildTouchProposal({ side: 'touch', barrier: 1000.2, stake: 0.35, duration: 5, unit: 'ticks', symbol: 'R_75' });
   assert.equal(fallback.duration_unit, 'm');
+  const ticks = buildTouchProposal({ side: 'touch', barrier: 1000.2, stake: 0.35, duration: 12, unit: 't', symbol: 'R_75' });
+  assert.equal(ticks.duration, 10);
+  assert.equal(ticks.duration_unit, 't');
+  assert.throws(() => buildTouchProposal({ side: 'touch', barrier: 1000.2, stake: 0.1, duration: 5, unit: 'm', symbol: 'R_75' }), /at least 0.35/);
 });
 
 

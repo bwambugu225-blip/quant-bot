@@ -19,6 +19,7 @@ const EMPTY_SCAN = {
   total: 0,
   scanned: 0,
   attempted: 0,
+  skipped: 0,
   qualified: 0,
   rows: [],
   ranked: [],
@@ -68,6 +69,7 @@ export function useProAutotrader(broker, input) {
       total: universe.length,
       scanned: 0,
       attempted: 0,
+      skipped: 0,
       errors: [],
     }));
     try {

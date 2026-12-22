@@ -322,3 +322,33 @@ autotrader:
 - `ProModal` exposes the scan bar, live first-edge list, Decision tab and the
   Autotrade tab. Keep the "first edge" ordering distinct from the "best edge"
   ranking: the autotrader follows scan order, the Insights hero follows rank.
+
+
+## Touch execution rules (APEX Pro)
+
+- Duration units are the ones Deriv actually lists for Touch / No Touch:
+  `t` (5–10 ticks), `m`, `h` and `d`. Seconds are not a valid expiry. The
+  proposal builder converts a stale `s` request to whole minutes and clamps
+  ticks to 5–10; the planner never emits seconds.
+- `touchRulesFromContracts(contracts_for, { tickSeconds })` keeps the tick,
+  intraday and daily windows separate. A market that lists only daily Touch
+  contracts (for example the OTC indices) must plan in days; a synthetic with
+  tick/intraday/daily rows plans in minutes and can fall back to a longer
+  intraday expiry.
+- `planTouch` derives its ladder from those windows and rejects an expiry
+  outside them. The minimum barrier distance is 0.1%; No Touch still requires
+  at least 0.5%.
+- `scanMarkets` skips markets whose `contracts_for` has no ONETOUCH/NOTOUCH
+  rows. It reports them as `skipped` rather than as scan errors, and quotes the
+  chosen ticket through the public socket before marking a row as a trade.
+  The quoted payout replaces the modelled payout in `decision.ev`; a row that
+  fails the quote or the post-quote EV gate is a stand-aside.
+- `DerivBroker.placeTouch` carries the spot, direction, barrier percentage and
+  the alternative expiry ladder into the order. If Deriv rejects the proposal
+  for a duration/expiry blackout it retries the next longer valid expiry; if it
+  rejects the barrier or says the contract offers no return, it widens the
+  barrier and retries within the same bounded attempt budget. Every terminal
+  path calls the order callback so the autotrader can remove a trade that never
+  reached the venue.
+- The minimum stake is 0.35 in the proposal builder, the manual ticket, the
+  Pro ticket and the autotrader.

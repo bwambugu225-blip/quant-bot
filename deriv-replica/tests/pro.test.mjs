@@ -8,6 +8,7 @@ import {
   directionFor,
 } from '../src/platform/pro/decision.js';
 import { ProAutotrader } from '../src/platform/pro/autotrader.js';
+import { DerivBroker } from '../src/platform/broker/derivBroker.js';
 import { rankScans, scanMarkets, scanUniverse } from '../src/platform/pro/scanner.js';
 
 function candles(n = 240, drift = 0.12) {
@@ -79,7 +80,7 @@ test('Pro insights treat a loading multi-timeframe wrapper as unavailable', () =
   assert.ok(insights.narrative.includes('still loading'));
 });
 
-test('Pro decision prices a Touch or No Touch ticket with a seconds/minutes expiry', () => {
+test('Pro decision prices a Touch or No Touch ticket with a venue expiry', () => {
   const d = dataset(0.12);
   const decision = buildProDecision({
     ...d,
@@ -256,6 +257,73 @@ test('Pro scanner covers every open market and ranks the first edges', async () 
   assert.ok(progress.length >= 2);
   assert.equal(progress[progress.length - 1].qualified, result.qualified);
   assert.deepEqual(scanUniverse(symbols).map(s => s.symbol), ['R_75', 'SLOW']);
+});
+
+test('Pro scanner skips markets without Touch and quotes before qualifying', async () => {
+  const data = candles(240, 0.12);
+  const rules = {
+    hasTouch: true, hasNoTouch: true,
+    windows: {
+      tick: { minTicks: 5, maxTicks: 10 },
+      intraday: { minSeconds: 120, maxSeconds: 86400 },
+      daily: { minSeconds: 86400, maxSeconds: 31536000 },
+    },
+    minSeconds: 5, maxSeconds: 31536000, barrierDecimals: 2,
+  };
+  const feed = {
+    getCandles: async () => data,
+    contractsFor: async symbol => (symbol === 'NO_TOUCH' ? { hasTouch: false, hasNoTouch: false, windows: {} } : rules),
+    request: async fields => ({
+      proposal: { ask_price: 1, payout: fields.contract_type === 'ONETOUCH' ? 1.8 : 1.4 },
+    }),
+  };
+  const symbols = [
+    { symbol: 'R_75', name: 'Volatility 75', decimals: 2, open: true, market: 'synthetic_index' },
+    { symbol: 'NO_TOUCH', name: 'Boom 1000', decimals: 2, open: true, market: 'synthetic_index' },
+  ];
+  const result = await scanMarkets({
+    feed, symbols, timeframeId: '5m', count: 240, minConfidence: 0, minEdge: 0, gapMs: 0,
+  });
+  assert.equal(result.total, 2);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.scanned, 1);
+  assert.equal(result.rows[0].symbol, 'R_75');
+  assert.equal(result.rows[0].contracts, rules);
+  if (result.rows[0].action === 'trade') {
+    assert.ok(result.rows[0].quote);
+    assert.ok(result.rows[0].decision.ev <= 0.5);
+  }
+});
+
+test('Deriv broker retries a blackout expiry and a rejected barrier', () => {
+  const broker = Object.create(DerivBroker.prototype);
+  broker._proposalAttempts = 0;
+  broker._sending = true;
+  broker._set = () => {};
+  broker._log = () => {};
+  broker._sendProposal = () => true;
+
+  broker._lastOrder = {
+    duration: 7, unit: 'd', duration_unit: 'd', seconds: 604800,
+    barrier: 1.05, barrierPct: 1, spot: 1.04, direction: 'above', barrierDecimals: 5,
+    alternatives: [
+      { duration: 7, unit: 'd', seconds: 604800 },
+      { duration: 14, unit: 'd', seconds: 1209600 },
+    ],
+  };
+  assert.equal(broker._retryProposal({ error: { message: 'Contract may not expire on a weekend', details: { field: 'duration' } } }), true);
+  assert.equal(broker._lastOrder.duration, 14);
+  assert.equal(broker._lastOrder.unit, 'd');
+
+  broker._proposalAttempts = 0;
+  broker._lastOrder = {
+    duration: 2, unit: 'd', duration_unit: 'd', seconds: 172800,
+    barrier: 1.05, barrierPct: 1, spot: 1.04, direction: 'above', barrierDecimals: 5,
+    alternatives: [],
+  };
+  assert.equal(broker._retryProposal({ error: { message: 'Barrier is too close', details: { field: 'barrier' } } }), true);
+  assert.ok(broker._lastOrder.barrier > 1.05);
+  assert.ok(broker._lastOrder.barrierPct > 1);
 });
 
 test('Pro scanner ranking prefers confidence then EV', () => {
