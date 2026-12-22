@@ -56,7 +56,7 @@ export class ProAutotrader {
     this._lastScanAt = 0;
     this._lastReason = '';
     this._lastError = '';
-    const mode = this.config.mode === 'no_touch' ? 'No Touch only' : this.config.mode === 'touch' ? 'Touch only' : 'Auto';
+    const mode = this.config.mode === 'no_touch' ? 'No Touch only' : this.config.mode === 'touch' ? 'Touch only' : 'Both';
     this.log(`Pro autotrader armed · ${mode} · ${this.config.stake} ${this.broker.state.currency || 'USD'} stake · ${this.config.maxTrades} trade cap`, 's');
     return { ok: true };
   }
