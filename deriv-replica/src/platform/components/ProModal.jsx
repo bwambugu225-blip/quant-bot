@@ -260,7 +260,7 @@ export default function ProModal({
                   <div className="settings-row">
                     <span>Preview mode</span>
                     <div className="segmented">
-                      <button type="button" className={previewMode === 'auto' ? 'is-active' : ''} onClick={() => setPreviewMode('auto')}>Auto</button>
+                      <button type="button" className={previewMode === 'auto' ? 'is-active' : ''} onClick={() => setPreviewMode('auto')}>Both</button>
                       <button type="button" className={previewMode === 'touch' ? 'is-active' : ''} onClick={() => setPreviewMode('touch')}>Touch</button>
                       <button type="button" className={previewMode === 'no_touch' ? 'is-active' : ''} onClick={() => setPreviewMode('no_touch')}>No Touch</button>
                     </div>
@@ -370,7 +370,7 @@ export default function ProModal({
               <div className="settings-row">
                 <span>Mode</span>
                 <div className="segmented">
-                  <button type="button" className={config.mode === 'auto' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'auto' })}>Auto</button>
+                  <button type="button" className={config.mode === 'auto' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'auto' })}>Both</button>
                   <button type="button" className={config.mode === 'touch' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'touch' })}>Touch</button>
                   <button type="button" className={config.mode === 'no_touch' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'no_touch' })}>No Touch</button>
                 </div>
