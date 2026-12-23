@@ -82,16 +82,53 @@ export function useProAutotrader(broker, input) {
         minConfidence: Math.min(65, Number(ref.current.config.minConfidence) || 65),
         minEdge: Math.min(0.03, Number(ref.current.config.minEdge) || 0.03),
         gapMs: PRO_SCAN_DEFAULTS.gapMs,
+        getBounds: sym => broker?.cachedTouchBounds?.(sym) || null,
         shouldStop: () => !mountedRef.current || (!ref.current.armed && !inputRef.current.enabled),
         onProgress: progress => {
           if (!mountedRef.current) return;
           setScan(prev => ({ ...prev, ...progress, error: '', timeframeId: latest.timeframeId }));
         },
-        onQualified: row => {
+        onQualified: async row => {
           if (!ref.current.armed) return;
-          const minConfidence = Number(ref.current.config.minConfidence) || 0;
+          if (ref.current.isSymbolCooling(row.symbol)) return;
+          const minConfidence = ref.current.effectiveMinConfidence();
           const minEdge = Number(ref.current.config.minEdge) || 0;
-          if (row.decision.confidence < minConfidence || (row.decision.ev != null && row.decision.ev < minEdge)) return;
+          const touchFamily = row.decision.tradeType === 'touch' || row.decision.tradeType === 'no_touch'
+            || (!row.decision.tradeType && (row.decision.side === 'touch' || row.decision.side === 'no_touch'));
+          if (row.decision.confidence < (touchFamily ? Math.max(82, minConfidence) : minConfidence)) return;
+          if (row.decision.ev != null && row.decision.ev < minEdge) return;
+          if (touchFamily && typeof broker?.quoteTouch === 'function') {
+            try {
+              const p = await broker.quoteTouch({
+                contract_type: row.decision.side === 'touch' ? 'ONETOUCH' : 'NOTOUCH',
+                underlying_symbol: row.symbol,
+                amount: Number(ref.current.config.stake) || 1,
+                basis: 'stake',
+                currency: broker.state?.currency || 'USD',
+                duration: row.decision.duration,
+                duration_unit: row.decision.unit,
+                barrier: String(row.decision.barrier),
+                spot: Number(row.lastPrice),
+                direction: row.decision.direction,
+                decimals: row.decimals,
+                market: row.symbolInfo?.market,
+              });
+              const ask = Number(p?.ask_price) || 0;
+              const payout = Number(p?.payout) || 0;
+              const multiple = ask > 0 ? payout / ask : null;
+              const liveEv = multiple != null ? row.decision.prob * multiple - 1 : null;
+              if (liveEv != null && liveEv < minEdge) {
+                ref.current.symbolCooldowns.set(row.symbol, { until: Date.now() + 90_000, reason: 'thin live quote edge' });
+                const pct = Math.abs(liveEv * 100) < 0.05 ? 0 : liveEv * 100;
+                ref.current.log(`Skipped ${row.symbol}: live payout ${multiple.toFixed(2)}× (${pct.toFixed(1)}% EV < ${(minEdge * 100).toFixed(0)}%)`, 'w');
+                sync();
+                return;
+              }
+            } catch {
+              return;
+            }
+          }
+          if (!ref.current.armed || ref.current.isSymbolCooling(row.symbol)) return;
           ref.current.considerEdge(row);
           sync();
         },
@@ -99,7 +136,42 @@ export function useProAutotrader(broker, input) {
       if (!mountedRef.current) return result;
       setScan(result);
       if (ref.current.armed) {
-        ref.current.considerScan(result);
+        const pick = result.best || result.first;
+        const minEdge = Number(ref.current.config.minEdge) || 0;
+        let skip = false;
+        const pickTouch = pick?.decision?.tradeType === 'touch' || pick?.decision?.tradeType === 'no_touch'
+          || (!pick?.decision?.tradeType && (pick?.decision?.side === 'touch' || pick?.decision?.side === 'no_touch'));
+        if (pick?.decision && pickTouch && !ref.current.isSymbolCooling(pick.symbol) && typeof broker?.quoteTouch === 'function') {
+          try {
+            const p = await broker.quoteTouch({
+              contract_type: pick.decision.side === 'touch' ? 'ONETOUCH' : 'NOTOUCH',
+              underlying_symbol: pick.symbol,
+              amount: Number(ref.current.config.stake) || 1,
+              basis: 'stake',
+              currency: broker.state?.currency || 'USD',
+              duration: pick.decision.duration,
+              duration_unit: pick.decision.unit,
+              barrier: String(pick.decision.barrier),
+              spot: Number(pick.lastPrice),
+              direction: pick.decision.direction,
+              decimals: pick.decimals,
+              market: pick.symbolInfo?.market,
+            });
+            const ask = Number(p?.ask_price) || 0;
+            const payout = Number(p?.payout) || 0;
+            const multiple = ask > 0 ? payout / ask : null;
+            const liveEv = multiple != null ? pick.decision.prob * multiple - 1 : null;
+            if (liveEv != null && liveEv < minEdge) {
+              skip = true;
+              ref.current.symbolCooldowns.set(pick.symbol, { until: Date.now() + 90_000, reason: 'thin live quote edge' });
+              const pct = Math.abs(liveEv * 100) < 0.05 ? 0 : liveEv * 100;
+              ref.current.log(`Skipped ${pick.symbol}: live payout ${multiple.toFixed(2)}× (${pct.toFixed(1)}% EV < ${(minEdge * 100).toFixed(0)}%)`, 'w');
+            }
+          } catch {
+            skip = true;
+          }
+        }
+        if (!skip) ref.current.considerScan({ ...result, first: pick });
         sync();
       }
       return result;
@@ -177,6 +249,23 @@ export function useProAutotrader(broker, input) {
     if (!state.armed) return;
     sync();
   }, [broker?.state?.positions, state.armed, sync]);
+
+  React.useEffect(() => {
+    if (!broker?.subscribe) return undefined;
+    return broker.subscribe((state, event, payload) => {
+      if (event === 'proposal-error' || event === 'buy-error') {
+        ref.current.onProposalError(payload || {});
+        sync();
+      } else if (event === 'bought') {
+        ref.current.onBought();
+        sync();
+      } else if (event === 'settled') {
+        const closed = (state.positions || []).filter(p => p.closedAt).sort((a, b) => b.closedAt - a.closedAt);
+        if (closed[0]) ref.current.onSettled(closed[0]);
+        sync();
+      }
+    });
+  }, [broker, sync]);
 
   React.useEffect(() => {
     mountedRef.current = true;

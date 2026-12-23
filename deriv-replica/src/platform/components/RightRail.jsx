@@ -108,6 +108,33 @@ export default function RightRail({ analysis, multi, symbolInfo, decimals, lastP
         </div>
       </section>
 
+      {analysis?.pa?.micro ? (
+        <section className="rail-card">
+          <div className="rail-card__head">
+            <div>
+              <h3>Microstructure</h3>
+              <span>{analysis.pa.phase || 'structure'}</span>
+            </div>
+            <span className={`pill pill--${analysis.pa.alignment === 'aligned' ? (analysis.pa.structure === 'up' ? 'bullish' : analysis.pa.structure === 'down' ? 'bearish' : 'neutral') : 'neutral'}`}>
+              {analysis.pa.alignment || 'ranging'}
+            </span>
+          </div>
+          <div className="snapshot-grid">
+            <div><span>Swing / Int</span><strong>{`${analysis.pa.structure || '—'} / ${analysis.pa.internalStructure || '—'}`}</strong></div>
+            <div><span>Range pos</span><strong>{analysis.pa.dealingRange ? `${analysis.pa.dealingRange.zone} ${analysis.pa.dealingRange.positionPct}%` : '—'}</strong></div>
+            <div><span>Order block</span><strong>{analysis.pa.orderBlock ? `${analysis.pa.orderBlock.kind}${analysis.pa.micro.inOb ? ' · tap' : ''}` : 'none'}</strong></div>
+            <div><span>FVG</span><strong>{analysis.pa.fvg ? `${analysis.pa.fvg.kind} · ${Math.round((analysis.pa.fvg.fillPct || 0) * 100)}%` : 'none'}</strong></div>
+            <div><span>Liquidity</span><strong>{analysis.pa.liquidityPools?.recentSweep ? analysis.pa.liquidityPools.recentSweep.kind.replace('_', ' ') : analysis.pa.liquidityPools?.nearestPool ? `${analysis.pa.liquidityPools.nearestPool.label} ${fmtPrice(analysis.pa.liquidityPools.nearestPool.level, decimals)}` : 'none'}</strong></div>
+            <div><span>Orderflow</span><strong>{analysis.pa.micro.candle ? `${analysis.pa.micro.candle.orderflow} · ${analysis.pa.micro.candle.displacementAtr}ATR` : '—'}</strong></div>
+          </div>
+          {analysis.pa.wickBreak && !analysis.pa.bos ? (
+            <p className="rail-note">Wick poke {analysis.pa.wickBreak.dir === 'up' ? 'above high' : 'below low'} rejected without body close.</p>
+          ) : analysis.pa.bos ? (
+            <p className="rail-note">{analysis.pa.bos.fresh ? 'Fresh' : 'Active'} close BOS {analysis.pa.bos.dir} at {fmtPrice(analysis.pa.bos.level, decimals)} ({analysis.pa.bos.displacementAtr} ATR).</p>
+          ) : null}
+        </section>
+      ) : null}
+
       <section className="rail-card">
         <div className="rail-card__head"><h3>Key levels</h3><span>pivots + volume</span></div>
         <div className="levels">

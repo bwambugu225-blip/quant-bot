@@ -65,6 +65,7 @@ export class DerivClient {
     // needs the `Deriv-App-ID` header (see developers.deriv.com). The app
     // logs in with OAuth by default and keeps the PAT path as a fallback.
     this.authMode = 'oauth';
+    this._wsProtocol = 'v4';
     this._tokenProvider = null;   // async () => fresh access token, for OAuth refresh
     this.accountId = null;
     this.accountType = 'demo';
@@ -511,12 +512,17 @@ export class DerivClient {
   }
 
   _connectDirect(token) {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      this._closing = true;
+      try { this.ws.close(); } catch (e) {}
+    }
+    this._wsProtocol = 'v3';
     const url = `${WS_BASE}?app_id=${this.appId}&token=${encodeURIComponent(token)}&l=EN`;
     const ws = new WebSocket(url);
     this.ws = ws;
     let authorized = false;
     const timeout = setTimeout(() => { if (!authorized) { try { ws.close(); } catch (e) {} } }, 15000);
-    ws.onopen = () => ws.send(JSON.stringify({ authorize: token }));
+    ws.onopen = () => { this._closing = false; ws.send(JSON.stringify({ authorize: token })); };
     ws.onmessage = e => {
       let msg; try { msg = JSON.parse(e.data); } catch (ex) { return; }
       if (msg.msg_type === 'authorize' && msg.authorize) {
@@ -543,11 +549,13 @@ export class DerivClient {
       this._closing = true;
       try { this.ws.close(); } catch (e) {}
     }
+    this._wsProtocol = 'v4';
     const ws = new WebSocket(url);
     this.ws = ws;
     const to = setTimeout(() => { try { ws.close(); } catch (e) {} }, 15000);
     ws.onopen = () => {
       clearTimeout(to);
+      this._closing = false;
       this._markAuthorized();
     };
     ws.onmessage = e => this._onMessage(e, 'trade');
@@ -655,13 +663,28 @@ export class DerivClient {
     return id;
   }
 
+  _adaptPayload(obj) {
+    if (!obj || this._wsProtocol !== 'v3') return obj;
+    if (obj.underlying_symbol && !obj.symbol) {
+      const { underlying_symbol, ...rest } = obj;
+      return { ...rest, symbol: underlying_symbol };
+    }
+    return obj;
+  }
+
   send(obj) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify({ ...obj, req_id: obj.req_id || this.nextId() }));
+    const adapted = this._adaptPayload(obj);
+    const payload = { ...adapted, req_id: adapted.req_id || this.nextId() };
+    this.ws.send(JSON.stringify(payload));
     return true;
   }
 
-  _sendOn(ws, obj) { ws.send(JSON.stringify({ ...obj, req_id: obj.req_id || this.nextId() })); }
+  _sendOn(ws, obj) {
+    const isTradingV3 = ws === this.ws && this._wsProtocol === 'v3';
+    const adapted = isTradingV3 ? this._adaptPayload(obj) : obj;
+    ws.send(JSON.stringify({ ...adapted, req_id: adapted.req_id || this.nextId() }));
+  }
 
   startHeartbeat() {
     if (this._heartbeat) return;
@@ -713,7 +736,7 @@ export class DerivClient {
   buy(proposalId, price, limitOrder = null) {
     const msg = { buy: proposalId, price, subscribe: 1 };
     if (limitOrder && Object.keys(limitOrder).length) msg.limit_order = limitOrder;
-    this.send(msg);
+    return this.send(msg);
   }
 
   // ── Live payout (public socket) ────────────────────────────────────────

@@ -56,6 +56,8 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
   const [quoting, setQuoting] = React.useState(false);
   const [quoteError, setQuoteError] = React.useState('');
   const [quoteNonce, setQuoteNonce] = React.useState(0);
+  const [bounds, setBounds] = React.useState(null);
+  const [notice, setNotice] = React.useState('');
   const [message, setMessage] = React.useState('');
   const [busy, setBusy] = React.useState(false);
 
@@ -69,6 +71,24 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
     if (!open) return;
     setTab(connected ? 'trade' : 'connect');
   }, [open, connected]);
+
+  React.useEffect(() => {
+    if (!open || !broker?.broker?.subscribe) return undefined;
+    return broker.broker.subscribe((_state, event) => {
+      if (event === 'bought') setNotice('Order filled by venue.');
+      else if (event === 'proposal-error' || event === 'buy-error') setNotice('');
+    });
+  }, [open, broker?.broker]);
+
+  React.useEffect(() => {
+    if (!open || !connected || !symbol || !broker.getTouchBounds) {
+      setBounds(null);
+      return undefined;
+    }
+    let cancelled = false;
+    broker.getTouchBounds(symbol).then(b => { if (!cancelled) setBounds(b || null); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, connected, symbol, broker]);
 
   React.useEffect(() => {
     const list = contracts?.multipliers || [];
@@ -93,9 +113,11 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
       regime: REGIME[analysis.confluence?.volatility?.label] || 'normal',
       payout: side === 'touch' ? 1.6 : 1.3,
       minEdge: 0.04,
+      minSeconds: bounds?.minSeconds,
+      maxSeconds: bounds?.maxSeconds,
       rules: contracts || undefined,
     });
-  }, [autoPlan, analysis, lastPrice, timeframeId, side, contracts]);
+  }, [autoPlan, analysis, lastPrice, timeframeId, side, contracts, bounds]);
 
   const effectivePct = autoPlan && touchPlan?.pct ? touchPlan.pct : barrierPct;
   const effectiveDuration = autoPlan && touchPlan?.chosen ? touchPlan.chosen.duration : duration;
@@ -147,6 +169,10 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
             duration: effectiveDuration,
             duration_unit: effectiveUnit,
             barrier: String(barrier),
+            spot: Number(lastPrice),
+            direction,
+            decimals: barrierDecimals,
+            market: symbolInfo?.market,
           };
         } else if (tradeMode === 'risefall') {
           fields = {
@@ -173,7 +199,8 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
         if (cancelled) return;
         const ask = Number(p.ask_price) || 0;
         const payout = Number(p.payout) || 0;
-        setQuote({ ask, payout, multiple: ask > 0 && payout > 0 ? payout / ask : null });
+        const multiple = ask > 0 && payout > 0 ? payout / ask : null;
+        setQuote({ ask, payout, multiple, breakeven: multiple > 0 ? 1 / multiple : null });
       } catch (err) {
         if (!cancelled) { setQuote(null); setQuoteError(err.message || 'Quote failed'); }
       } finally {
@@ -181,7 +208,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
       }
     }, 700);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [open, tab, connected, canTrade, tradeMode, side, rfSide, multSide, multiplier, symbol, stake, currency, direction, autoPlan, duration, unit, barrierPct, barrierDecimals, rfExpiry?.duration, rfExpiry?.unit, multLimits?.stopLoss, multLimits?.takeProfit, quoteNonce]);
+  }, [open, tab, connected, canTrade, tradeMode, side, rfSide, multSide, multiplier, symbol, symbolInfo?.market, stake, currency, direction, autoPlan, duration, unit, barrierPct, barrierDecimals, effectiveDuration, effectiveUnit, effectivePct, rfExpiry?.duration, rfExpiry?.unit, multLimits?.stopLoss, multLimits?.takeProfit, quoteNonce]);
 
   const connectToken = async () => {
     setBusy(true);
@@ -199,6 +226,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
 
   const place = () => {
     setMessage('');
+    setNotice('');
     const onResult = result => { if (!result?.ok) setMessage(result.error || 'Order rejected'); };
     try {
       if (tradeMode === 'touch') {
@@ -239,7 +267,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
           onResult,
         });
       }
-      setMessage('Proposal sent. The venue quote will fill the order.');
+      setNotice('Sending order. Waiting for venue confirmation…');
     } catch (err) {
       setMessage(err.message || 'Order rejected');
     }
@@ -304,7 +332,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
           <section className="settings-card">
             <h3>Session</h3>
             <div className="settings-kv"><span>State</span><strong className={`state-${state.status}`}>{state.status}</strong></div>
-            <div className="settings-kv"><span>Trading socket</span><strong>{state.auth ? 'authorized' : 'not authorized'}</strong></div>
+            <div className="settings-kv"><span>Trading socket</span><strong>{state.auth ? `authorized (${state.protocol || 'v4'})` : 'not authorized'}</strong></div>
             <div className="settings-kv"><span>Balance</span><strong>{money(state.balance, currency)}</strong></div>
             <div className="settings-kv"><span>Account</span><strong>{state.accountId || '—'}</strong></div>
             <p className="settings-note">The broker socket is only used for balance, proposals, buys and settlements. Market candles continue on the public feed.</p>
@@ -437,6 +465,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
             <button type="button" className="btn btn--primary btn--block" onClick={place} disabled={!canTrade}>
               <Icon name="zap" size={15} /> Place {tradeMode === 'touch' ? (side === 'touch' ? 'Touch' : 'No Touch') : tradeMode === 'risefall' ? rfSide === 'rise' ? 'Rise' : 'Fall' : long ? 'Long' : 'Short'}
             </button>
+            {notice ? <p className="broker-notice">{notice}</p> : null}
             {message ? <p className="broker-error">{message}</p> : null}
           </section>
 
@@ -464,6 +493,8 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
               </>
             )}
             <div className="settings-kv"><span>Quote</span><strong>{quoting ? 'quoting…' : quote ? `${quote.multiple ? `${quote.multiple.toFixed(2)}× · ` : ''}${money(quote.payout || quote.ask, currency)}` : '—'}</strong></div>
+            {quote?.breakeven != null ? <div className="settings-kv"><span>Breakeven win rate</span><strong>{(quote.breakeven * 100).toFixed(1)}%</strong></div> : null}
+            {bounds ? <div className="settings-kv"><span>Venue expiry range</span><strong>{bounds.minSeconds}s – {Math.round(bounds.maxSeconds / 60)}m</strong></div> : null}
             {connected ? <button type="button" className="text-btn" onClick={() => setQuoteNonce(n => n + 1)}>Refresh quote</button> : null}
             {tradeMode === 'touch' && autoPlan && touchPlan?.chosen ? <p className="settings-note">Auto plan: {touchPlan.chosen.label} · modelled win {((touchPlan.chosen.prob || 0) * 100).toFixed(0)}% · EV {(touchPlan.chosen.ev * 100).toFixed(1)}%.</p> : null}
             {quoteError ? <p className="broker-error">{quoteError}</p> : null}

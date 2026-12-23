@@ -397,3 +397,46 @@ test('Pro autotrader skips a first edge below its confidence gate', () => {
   assert.equal(result.ok, true);
   assert.equal(calls[0].symbol, 'HIGH');
 });
+
+test('Pro decision preserves directional bias and exposes microstructure quality fields', () => {
+  const d = dataset(0.18);
+  const decision = buildProDecision({
+    ...d,
+    symbolInfo: { symbol: 'R_75' },
+    decimals: 2,
+    timeframeId: '5m',
+    minConfidence: 0,
+    minEdge: 0,
+  });
+  assert.equal(decision.bias, 'bullish');
+  assert.ok(decision.insights.quality.mtfStructure);
+  assert.ok(decision.insights.quality.dealingZone);
+  assert.ok(decision.insights.quality.displacement);
+});
+
+test('Pro autotrader rolls back rejected proposals and cools down the symbol', () => {
+  const d = dataset(0.12);
+  const row = {
+    symbol: 'R_75',
+    decision: buildProDecision({
+      ...d,
+      symbolInfo: { symbol: 'R_75' },
+      decimals: 2,
+      timeframeId: '5m',
+      minConfidence: 0,
+      minEdge: 0,
+    }),
+    confidence: 92,
+    ev: 0.1,
+  };
+  const { broker } = brokerStub();
+  const autotrader = new ProAutotrader(broker);
+  autotrader.arm({ minConfidence: 0, minEdge: 0, cooldownSec: 0, maxTrades: 1 });
+  const placed = autotrader.considerScan({ first: row, best: row, ranked: [row], scanned: 1, total: 1 });
+  assert.equal(placed.ok, true);
+  assert.equal(autotrader.trades.length, 1);
+
+  autotrader.onProposalError('Invalid duration for this contract.');
+  assert.equal(autotrader.trades.length, 0);
+  assert.equal(autotrader.isSymbolCooling('R_75'), true);
+});
