@@ -511,7 +511,12 @@ export class DerivBroker {
     const order = this._lastOrder;
     if (!order) return false;
     const raw = this._buildProposal(order);
-    this._lastOrder = { ...order, ...raw, duration: raw.duration ?? order.duration, unit: raw.duration_unit ?? order.unit };
+    const next = { ...order, ...raw, duration: raw.duration ?? order.duration, unit: raw.duration_unit ?? order.unit };
+    if (!order.kind || order.kind === 'touch') {
+      next.barrier = order.barrier;
+      next.barrierSent = raw.barrier;
+    }
+    this._lastOrder = next;
     const sent = this.client.send({ proposal: 1, ...raw });
     if (!sent) return false;
     this._clearProposalTimer();
