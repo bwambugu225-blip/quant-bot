@@ -49,6 +49,7 @@ export default function BottomPanel({
   const matrix = indicatorMatrix(analysis);
   const conf = analysis?.confluence;
   const levels = analysis?.levels;
+  const smc = analysis?.smc;
   const tablistRef = React.useRef(null);
   React.useEffect(() => {
     tablistRef.current?.querySelector('.is-active')?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
@@ -188,6 +189,27 @@ export default function BottomPanel({
                   <p className="rail-note">Deterministic pivot and indicator confluence. Not a forecast.</p>
                 </section>
               </div>
+              {smc?.ready ? (
+                <section className="smc-card">
+                  <div className="smc-card__head">
+                    <h3>Smart SMC</h3>
+                    <span className={`pill pill--${smc.bias || 'neutral'}`}>{smc.bias || 'neutral'} · {smc.score}</span>
+                    <span className="smc-card__grade">{smc.grade}</span>
+                  </div>
+                  <div className="smc-grid">
+                    <div><span>Structure</span><strong>{smc.choch ? `CHoCH ${smc.choch.dir}` : smc.bos ? `BOS ${smc.bos.dir}` : smc.structure}</strong></div>
+                    <div><span>Order block</span><strong>{smc.orderBlock ? `${smc.orderBlock.kind} · ${smc.orderBlock.state}` : '—'}</strong></div>
+                    <div><span>Location</span><strong>{smc.location?.zone || '—'} {smc.location ? `${Math.round(smc.location.position * 100)}%` : ''}</strong></div>
+                    <div><span>Liquidity</span><strong>{smc.liquidity?.nearestAbove ? `↑ ${fmtPrice(smc.liquidity.nearestAbove.price, decimals)}` : smc.liquidity?.nearestBelow ? `↓ ${fmtPrice(smc.liquidity.nearestBelow.price, decimals)}` : '—'}</strong></div>
+                    <div><span>Plan</span><strong>{smc.plan?.side === 'touch' ? `Touch ${smc.plan.direction}` : smc.plan?.side === 'no_touch' ? `No Touch ${smc.plan.direction}` : 'Wait'}</strong></div>
+                    <div><span>Invalidation</span><strong>{smc.plan?.invalidation != null ? fmtPrice(smc.plan.invalidation, decimals) : '—'}</strong></div>
+                  </div>
+                  <p className="smc-card__reason">{smc.plan?.reason || smc.narrative}</p>
+                  <div className="smc-card__tags">
+                    {(smc.reasons || []).slice(0, 3).map((reason, i) => <span key={i}>{reason}</span>)}
+                  </div>
+                </section>
+              ) : null}
             </div>
           ) : null}
 

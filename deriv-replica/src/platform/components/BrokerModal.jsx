@@ -3,8 +3,10 @@ import Modal from './Modal.jsx';
 import Icon from './Icon.jsx';
 import { fmtPrice } from '../format.js';
 import { tfSeconds } from '../periods.js';
-import { TOUCH_UNITS, barrierFromPercent } from '../../lib/contracts.js';
-import { planTouch, sigmaPerSecond, touchDurationAllowed } from '../../lib/touch.js';
+import { TOUCH_UNITS, barrierFromPercent, multiplierLimitFromPrices } from '../../lib/contracts.js';
+import { planTouch, sigmaPerSecond, touchDurationAllowed, tickSecondsFor } from '../../lib/touch.js';
+import { riseFallExpiry } from '../pro/risefall.js';
+import { isVolatilitySymbol } from '../pro/multiplier.js';
 
 const REGIME = { Expanding: 'expansion', Compressed: 'compression', Normal: 'normal' };
 
@@ -14,9 +16,28 @@ function money(value, currency = 'USD') {
   return `${currency} ${n.toFixed(2)}`;
 }
 
+function rfOptions(contracts, symbol) {
+  const w = contracts?.riseFall?.windows || {};
+  const tick = Number(contracts?.riseFall?.tickSeconds) || tickSecondsFor(symbol);
+  const out = [];
+  if (w.tick) {
+    const duration = Math.max(Math.max(1, Number(w.tick.minTicks) || 1), Math.min(5, Math.max(1, Number(w.tick.maxTicks) || 10)));
+    out.push({ key: 'tick', duration, unit: 't', label: `${duration} ticks`, seconds: duration * tick });
+  }
+  if (w.intraday) {
+    const seconds = Math.max(60, Number(w.intraday.minSeconds) || 900);
+    const unit = seconds >= 3600 && seconds % 3600 === 0 ? 'h' : 'm';
+    const duration = Math.max(1, Math.round(seconds / (unit === 'h' ? 3600 : 60)));
+    out.push({ key: 'intraday', duration, unit, label: `${duration}${unit}`, seconds });
+  }
+  if (w.daily) out.push({ key: 'daily', duration: 1, unit: 'd', label: '1 day', seconds: 86400 });
+  return out;
+}
+
 export default function BrokerModal({ open, onClose, broker, symbolInfo, contracts, lastPrice, decimals, timeframeId, analysis }) {
   const [tab, setTab] = React.useState('connect');
   const [token, setToken] = React.useState('');
+  const [tradeMode, setTradeMode] = React.useState('touch');
   const [side, setSide] = React.useState('touch');
   const [direction, setDirection] = React.useState('above');
   const [barrierPct, setBarrierPct] = React.useState(0.5);
@@ -24,6 +45,12 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
   const [duration, setDuration] = React.useState(5);
   const [unit, setUnit] = React.useState('m');
   const [autoPlan, setAutoPlan] = React.useState(true);
+  const [rfSide, setRfSide] = React.useState('rise');
+  const [rfKey, setRfKey] = React.useState('auto');
+  const [multSide, setMultSide] = React.useState('up');
+  const [multiplier, setMultiplier] = React.useState(100);
+  const [stopPct, setStopPct] = React.useState(1);
+  const [targetPct, setTargetPct] = React.useState(2);
   const [allowReal, setAllowReal] = React.useState(false);
   const [quote, setQuote] = React.useState(null);
   const [quoting, setQuoting] = React.useState(false);
@@ -36,13 +63,24 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
   const connected = !!state.auth;
   const currency = state.currency || 'USD';
   const real = state.accountType === 'real';
+  const symbol = symbolInfo?.symbol;
 
   React.useEffect(() => {
     if (!open) return;
     setTab(connected ? 'trade' : 'connect');
   }, [open, connected]);
 
-  const plan = React.useMemo(() => {
+  React.useEffect(() => {
+    const list = contracts?.multipliers || [];
+    if (list.length && !list.includes(multiplier)) setMultiplier(list[0]);
+  }, [contracts, multiplier]);
+
+  React.useEffect(() => {
+    if (tradeMode === 'risefall' && contracts && !contracts.hasRiseFall) setTradeMode('touch');
+    if (tradeMode === 'multiplier' && contracts && !contracts.hasMultiplier) setTradeMode('touch');
+  }, [contracts, tradeMode]);
+
+  const touchPlan = React.useMemo(() => {
     if (!autoPlan || !analysis || !(Number(lastPrice) > 0)) return null;
     const atr = analysis.snap?.atr;
     const atrPct = analysis.confluence?.volatility?.atrPct;
@@ -59,38 +97,83 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
     });
   }, [autoPlan, analysis, lastPrice, timeframeId, side, contracts]);
 
-  const effectivePct = autoPlan && plan?.pct ? plan.pct : barrierPct;
-  const effectiveDuration = autoPlan && plan?.chosen ? plan.chosen.duration : duration;
-  const effectiveUnit = autoPlan && plan?.chosen ? plan.chosen.unit : unit;
+  const effectivePct = autoPlan && touchPlan?.pct ? touchPlan.pct : barrierPct;
+  const effectiveDuration = autoPlan && touchPlan?.chosen ? touchPlan.chosen.duration : duration;
+  const effectiveUnit = autoPlan && touchPlan?.chosen ? touchPlan.chosen.unit : unit;
   const barrierDecimals = Number.isInteger(contracts?.barrierDecimals) ? contracts.barrierDecimals : decimals;
   const barrier = barrierFromPercent(lastPrice, direction, effectivePct, barrierDecimals);
   const durationOk = !contracts || touchDurationAllowed(contracts, { duration: effectiveDuration, unit: effectiveUnit });
-  const canTrade = connected && state.status !== 'trading' && !!symbolInfo?.symbol && !!contracts && contracts.hasTouch !== false && durationOk && Number(lastPrice) > 0 && Number.isFinite(Number(barrier)) && Number(stake) >= 0.35 && (!real || allowReal);
+
+  const rfList = React.useMemo(() => rfOptions(contracts, symbol), [contracts, symbol]);
+  const rfExpiry = rfKey === 'auto'
+    ? riseFallExpiry(contracts, symbol)
+    : rfList.find(o => o.key === rfKey) || riseFallExpiry(contracts, symbol);
+
+  const multList = contracts?.multipliers || [];
+  const long = multSide === 'up';
+  const multEntry = Number(lastPrice) > 0 ? Number(lastPrice) : 0;
+  const stopPrice = multEntry > 0 ? +(long ? multEntry * (1 - stopPct / 100) : multEntry * (1 + stopPct / 100)).toFixed(8) : null;
+  const targetPrice = multEntry > 0 ? +(long ? multEntry * (1 + targetPct / 100) : multEntry * (1 - targetPct / 100)).toFixed(8) : null;
+  const multLimits = multEntry > 0 && stopPrice && targetPrice
+    ? multiplierLimitFromPrices({ side: multSide, entry: multEntry, stop: stopPrice, target: targetPrice, stake: Number(stake), multiplier })
+    : null;
+
+  const touchReady = tradeMode === 'touch'
+    && contracts && contracts.hasTouch !== false && durationOk
+    && Number(lastPrice) > 0 && Number.isFinite(Number(barrier));
+  const rfReady = tradeMode === 'risefall'
+    && contracts?.hasRiseFall && rfExpiry && Number(lastPrice) > 0;
+  const multReady = tradeMode === 'multiplier'
+    && contracts?.hasMultiplier && !isVolatilitySymbol(symbol) && multList.length && multLimits && Number(lastPrice) > 0;
+  const canTrade = connected && state.status !== 'trading' && !!symbol && Number(stake) >= 0.35
+    && (touchReady || rfReady || multReady) && (!real || allowReal);
 
   React.useEffect(() => {
     if (!open || tab !== 'trade' || !connected || !canTrade) { setQuote(null); setQuoteError(''); setQuoting(false); return undefined; }
-    const quoteBarrier = barrierFromPercent(lastPrice, direction, effectivePct, barrierDecimals);
-    if (!Number.isFinite(Number(quoteBarrier))) return undefined;
     let cancelled = false;
     const timer = setTimeout(async () => {
       setQuoting(true);
       setQuote(null);
       setQuoteError('');
       try {
-        const p = await broker.quoteTouch({
-          contract_type: side === 'touch' ? 'ONETOUCH' : 'NOTOUCH',
-          underlying_symbol: symbolInfo?.symbol,
-          amount: Number(stake),
-          basis: 'stake',
-          currency,
-          duration: effectiveDuration,
-          duration_unit: effectiveUnit,
-          barrier: String(quoteBarrier),
-        });
+        let fields;
+        if (tradeMode === 'touch') {
+          fields = {
+            contract_type: side === 'touch' ? 'ONETOUCH' : 'NOTOUCH',
+            underlying_symbol: symbol,
+            amount: Number(stake),
+            basis: 'stake',
+            currency,
+            duration: effectiveDuration,
+            duration_unit: effectiveUnit,
+            barrier: String(barrier),
+          };
+        } else if (tradeMode === 'risefall') {
+          fields = {
+            contract_type: rfSide === 'rise' ? 'CALL' : 'PUT',
+            underlying_symbol: symbol,
+            amount: Number(stake),
+            basis: 'stake',
+            currency,
+            duration: rfExpiry.duration,
+            duration_unit: rfExpiry.unit,
+          };
+        } else {
+          fields = {
+            contract_type: multSide === 'up' ? 'MULTUP' : 'MULTDOWN',
+            underlying_symbol: symbol,
+            amount: Number(stake),
+            basis: 'stake',
+            currency,
+            multiplier: String(multiplier),
+            ...(multLimits ? { limit_order: { stop_loss: multLimits.stopLoss, take_profit: multLimits.takeProfit } } : {}),
+          };
+        }
+        const p = await broker.quoteTouch(fields);
         if (cancelled) return;
         const ask = Number(p.ask_price) || 0;
         const payout = Number(p.payout) || 0;
-        setQuote({ ask, payout, multiple: ask > 0 ? payout / ask : null });
+        setQuote({ ask, payout, multiple: ask > 0 && payout > 0 ? payout / ask : null });
       } catch (err) {
         if (!cancelled) { setQuote(null); setQuoteError(err.message || 'Quote failed'); }
       } finally {
@@ -98,7 +181,7 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
       }
     }, 700);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [open, tab, connected, canTrade, side, symbolInfo?.symbol, stake, currency, direction, autoPlan, duration, unit, barrierPct, barrierDecimals, quoteNonce]);
+  }, [open, tab, connected, canTrade, tradeMode, side, rfSide, multSide, multiplier, symbol, stake, currency, direction, autoPlan, duration, unit, barrierPct, barrierDecimals, rfExpiry?.duration, rfExpiry?.unit, multLimits?.stopLoss, multLimits?.takeProfit, quoteNonce]);
 
   const connectToken = async () => {
     setBusy(true);
@@ -116,24 +199,46 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
 
   const place = () => {
     setMessage('');
+    const onResult = result => { if (!result?.ok) setMessage(result.error || 'Order rejected'); };
     try {
-      broker.placeTouch({
-        side,
-        barrier: Number(barrier),
-        stake: Number(stake),
-        duration: effectiveDuration,
-        unit: effectiveUnit,
-        symbol: symbolInfo?.symbol,
-        source: 'manual',
-        spot: Number(lastPrice),
-        direction,
-        barrierPct: effectivePct,
-        barrierDecimals,
-        rules: contracts || undefined,
-        onResult: result => {
-          if (!result?.ok) setMessage(result.error || 'Order rejected');
-        },
-      });
+      if (tradeMode === 'touch') {
+        broker.placeTouch({
+          side,
+          barrier: Number(barrier),
+          stake: Number(stake),
+          duration: effectiveDuration,
+          unit: effectiveUnit,
+          symbol,
+          source: 'manual',
+          spot: Number(lastPrice),
+          direction,
+          barrierPct: effectivePct,
+          barrierDecimals,
+          rules: contracts || undefined,
+          onResult,
+        });
+      } else if (tradeMode === 'risefall') {
+        broker.placeRiseFall({
+          side: rfSide,
+          stake: Number(stake),
+          duration: rfExpiry.duration,
+          unit: rfExpiry.unit,
+          symbol,
+          source: 'manual',
+          onResult,
+        });
+      } else {
+        broker.placeMultiplier({
+          side: multSide,
+          stake: Number(stake),
+          multiplier,
+          stopLoss: multLimits?.stopLoss,
+          takeProfit: multLimits?.takeProfit,
+          symbol,
+          source: 'manual',
+          onResult,
+        });
+      }
       setMessage('Proposal sent. The venue quote will fill the order.');
     } catch (err) {
       setMessage(err.message || 'Order rejected');
@@ -210,44 +315,110 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
       {tab === 'trade' ? (
         <div className="broker-grid">
           <section className="settings-card">
-            <h3>Touch / No Touch</h3>
+            <h3>Trade ticket</h3>
             <div className="settings-row">
-              <span>Contract</span>
+              <span>Family</span>
               <div className="segmented">
-                <button type="button" className={side === 'touch' ? 'is-active' : ''} onClick={() => setSide('touch')}>Touch</button>
-                <button type="button" className={side === 'no_touch' ? 'is-active' : ''} onClick={() => setSide('no_touch')}>No Touch</button>
+                <button type="button" className={tradeMode === 'touch' ? 'is-active' : ''} onClick={() => setTradeMode('touch')}>Touch</button>
+                <button type="button" className={tradeMode === 'risefall' ? 'is-active' : ''} onClick={() => setTradeMode('risefall')} disabled={!!contracts && !contracts.hasRiseFall}>Rise/Fall</button>
+                <button type="button" className={tradeMode === 'multiplier' ? 'is-active' : ''} onClick={() => setTradeMode('multiplier')} disabled={!!contracts && !contracts.hasMultiplier}>Multipliers</button>
               </div>
             </div>
-            <div className="settings-row">
-              <span>Barrier</span>
-              <div className="segmented">
-                <button type="button" className={direction === 'above' ? 'is-active' : ''} onClick={() => setDirection('above')}>Above</button>
-                <button type="button" className={direction === 'below' ? 'is-active' : ''} onClick={() => setDirection('below')}>Below</button>
-              </div>
-            </div>
-            <div className="settings-row">
-              <span>Auto plan</span>
-              <label className="switch">
-                <input type="checkbox" checked={autoPlan} onChange={e => setAutoPlan(e.target.checked)} />
-                <span />
-              </label>
-            </div>
-            <div className="settings-row">
-              <span>Barrier distance</span>
-              <div className="input-suffix">
-                <input className="input" type="number" step="0.05" min="0.05" max="2" value={effectivePct} onChange={e => { setAutoPlan(false); setBarrierPct(Number(e.target.value)); }} disabled={autoPlan} />
-                <span>%</span>
-              </div>
-            </div>
-            <div className="settings-row">
-              <span>Expiry</span>
-              <div className="broker-inline">
-                <input className="input input--tiny" type="number" min="1" value={effectiveDuration} onChange={e => { setAutoPlan(false); setDuration(Number(e.target.value)); }} disabled={autoPlan} />
-                <select className="select select--compact" value={effectiveUnit} onChange={e => { setAutoPlan(false); setUnit(e.target.value); }} disabled={autoPlan}>
-                  {TOUCH_UNITS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-                </select>
-              </div>
-            </div>
+
+            {tradeMode === 'touch' ? (
+              <>
+                <div className="settings-row">
+                  <span>Contract</span>
+                  <div className="segmented">
+                    <button type="button" className={side === 'touch' ? 'is-active' : ''} onClick={() => setSide('touch')}>Touch</button>
+                    <button type="button" className={side === 'no_touch' ? 'is-active' : ''} onClick={() => setSide('no_touch')}>No Touch</button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span>Barrier</span>
+                  <div className="segmented">
+                    <button type="button" className={direction === 'above' ? 'is-active' : ''} onClick={() => setDirection('above')}>Above</button>
+                    <button type="button" className={direction === 'below' ? 'is-active' : ''} onClick={() => setDirection('below')}>Below</button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span>Auto plan</span>
+                  <label className="switch">
+                    <input type="checkbox" checked={autoPlan} onChange={e => setAutoPlan(e.target.checked)} />
+                    <span />
+                  </label>
+                </div>
+                <div className="settings-row">
+                  <span>Barrier distance</span>
+                  <div className="input-suffix">
+                    <input className="input" type="number" step="0.05" min="0.05" max="2" value={effectivePct} onChange={e => { setAutoPlan(false); setBarrierPct(Number(e.target.value)); }} disabled={autoPlan} />
+                    <span>%</span>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span>Expiry</span>
+                  <div className="broker-inline">
+                    <input className="input input--tiny" type="number" min="1" value={effectiveDuration} onChange={e => { setAutoPlan(false); setDuration(Number(e.target.value)); }} disabled={autoPlan} />
+                    <select className="select select--compact" value={effectiveUnit} onChange={e => { setAutoPlan(false); setUnit(e.target.value); }} disabled={autoPlan}>
+                      {TOUCH_UNITS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                  </div>
+                </div>
+              </>
+            ) : null}
+
+            {tradeMode === 'risefall' ? (
+              <>
+                <div className="settings-row">
+                  <span>Direction</span>
+                  <div className="segmented">
+                    <button type="button" className={rfSide === 'rise' ? 'is-active' : ''} onClick={() => setRfSide('rise')}>Rise</button>
+                    <button type="button" className={rfSide === 'fall' ? 'is-active' : ''} onClick={() => setRfSide('fall')}>Fall</button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span>Expiry</span>
+                  <select className="select select--compact" value={rfKey} onChange={e => setRfKey(e.target.value)}>
+                    <option value="auto">Auto · {rfExpiry?.label || '—'}</option>
+                    {rfList.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+                  </select>
+                </div>
+              </>
+            ) : null}
+
+            {tradeMode === 'multiplier' ? (
+              <>
+                <div className="settings-row">
+                  <span>Direction</span>
+                  <div className="segmented">
+                    <button type="button" className={multSide === 'up' ? 'is-active' : ''} onClick={() => setMultSide('up')}>Long</button>
+                    <button type="button" className={multSide === 'down' ? 'is-active' : ''} onClick={() => setMultSide('down')}>Short</button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span>Leverage</span>
+                  <select className="select select--compact" value={multiplier} onChange={e => setMultiplier(Number(e.target.value))}>
+                    {multList.map(m => <option key={m} value={m}>x{m}</option>)}
+                  </select>
+                </div>
+                <div className="settings-row">
+                  <span>Stop distance</span>
+                  <div className="input-suffix">
+                    <input className="input" type="number" step="0.1" min="0.1" max="20" value={stopPct} onChange={e => setStopPct(Number(e.target.value))} />
+                    <span>%</span>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span>Target distance</span>
+                  <div className="input-suffix">
+                    <input className="input" type="number" step="0.1" min="0.2" max="40" value={targetPct} onChange={e => setTargetPct(Number(e.target.value))} />
+                    <span>%</span>
+                  </div>
+                </div>
+                <p className="settings-note">Multipliers have no expiry. The stop and target are sent as limit-order amounts; the venue owns the exit.</p>
+              </>
+            ) : null}
+
             <div className="settings-row">
               <span>Stake ({currency})</span>
               <input className="input input--tiny" type="number" min="0.35" step="0.05" value={stake} onChange={e => setStake(Number(e.target.value))} />
@@ -258,29 +429,48 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
                 I understand this is a real-money order.
               </label>
             ) : null}
-            {contracts?.hasTouch === false ? <p className="broker-error">This market does not list Touch / No Touch contracts.</p> : null}
-            {contracts && contracts.hasTouch !== false && !durationOk ? <p className="broker-error">This expiry is outside the venue range for {symbolInfo?.symbol}. Use auto plan or pick a listed expiry.</p> : null}
+            {tradeMode === 'touch' && contracts?.hasTouch === false ? <p className="broker-error">This market does not list Touch / No Touch contracts.</p> : null}
+            {tradeMode === 'touch' && contracts && contracts.hasTouch !== false && !durationOk ? <p className="broker-error">This expiry is outside the venue range for {symbol}. Use auto plan or pick a listed expiry.</p> : null}
+            {tradeMode === 'risefall' && contracts && !contracts.hasRiseFall ? <p className="broker-error">This market does not list Rise / Fall contracts.</p> : null}
+            {tradeMode === 'multiplier' && contracts && !contracts.hasMultiplier ? <p className="broker-error">This market does not list Multipliers.</p> : null}
+            {tradeMode === 'multiplier' && isVolatilitySymbol(symbol) ? <p className="broker-error">Multipliers are reserved for non-volatility markets on this desk.</p> : null}
             <button type="button" className="btn btn--primary btn--block" onClick={place} disabled={!canTrade}>
-              <Icon name="zap" size={15} /> Place {side === 'touch' ? 'Touch' : 'No Touch'}
+              <Icon name="zap" size={15} /> Place {tradeMode === 'touch' ? (side === 'touch' ? 'Touch' : 'No Touch') : tradeMode === 'risefall' ? rfSide === 'rise' ? 'Rise' : 'Fall' : long ? 'Long' : 'Short'}
             </button>
             {message ? <p className="broker-error">{message}</p> : null}
           </section>
 
           <section className="settings-card">
             <h3>Ticket</h3>
-            <div className="settings-kv"><span>Market</span><strong>{symbolInfo?.symbol} · {symbolInfo?.name}</strong></div>
+            <div className="settings-kv"><span>Market</span><strong>{symbol} · {symbolInfo?.name}</strong></div>
             <div className="settings-kv"><span>Spot</span><strong>{fmtPrice(lastPrice, decimals)}</strong></div>
-            <div className="settings-kv"><span>Barrier</span><strong>{fmtPrice(barrier, decimals)}</strong></div>
-            <div className="settings-kv"><span>Distance</span><strong>{Number(effectivePct).toFixed(2)}%</strong></div>
-            <div className="settings-kv"><span>Expiry</span><strong>{effectiveDuration}{effectiveUnit}</strong></div>
-            <div className="settings-kv"><span>Quote</span><strong>{quoting ? 'quoting…' : quote ? `${quote.multiple?.toFixed(2) ?? '—'}× · ${money(quote.payout, currency)}` : '—'}</strong></div>
+            {tradeMode === 'touch' ? (
+              <>
+                <div className="settings-kv"><span>Barrier</span><strong>{fmtPrice(barrier, decimals)}</strong></div>
+                <div className="settings-kv"><span>Distance</span><strong>{Number(effectivePct).toFixed(2)}%</strong></div>
+                <div className="settings-kv"><span>Expiry</span><strong>{effectiveDuration}{effectiveUnit}</strong></div>
+              </>
+            ) : tradeMode === 'risefall' ? (
+              <>
+                <div className="settings-kv"><span>Contract</span><strong>{rfSide === 'rise' ? 'CALL' : 'PUT'}</strong></div>
+                <div className="settings-kv"><span>Expiry</span><strong>{rfExpiry?.label || '—'}</strong></div>
+              </>
+            ) : (
+              <>
+                <div className="settings-kv"><span>Contract</span><strong>{long ? 'MULTUP' : 'MULTDOWN'} · x{multiplier}</strong></div>
+                <div className="settings-kv"><span>Stop</span><strong>{fmtPrice(stopPrice, decimals)} · {money(multLimits?.stopLoss, currency)}</strong></div>
+                <div className="settings-kv"><span>Target</span><strong>{fmtPrice(targetPrice, decimals)} · {money(multLimits?.takeProfit, currency)}</strong></div>
+                <div className="settings-kv"><span>Risk / reward</span><strong>{multLimits ? `${multLimits.riskReward}:1` : '—'}</strong></div>
+              </>
+            )}
+            <div className="settings-kv"><span>Quote</span><strong>{quoting ? 'quoting…' : quote ? `${quote.multiple ? `${quote.multiple.toFixed(2)}× · ` : ''}${money(quote.payout || quote.ask, currency)}` : '—'}</strong></div>
             {connected ? <button type="button" className="text-btn" onClick={() => setQuoteNonce(n => n + 1)}>Refresh quote</button> : null}
-            {autoPlan && plan?.chosen ? <p className="settings-note">Auto plan: {plan.chosen.label} · modelled win {((plan.chosen.prob || 0) * 100).toFixed(0)}% · EV {(plan.chosen.ev * 100).toFixed(1)}%.</p> : null}
+            {tradeMode === 'touch' && autoPlan && touchPlan?.chosen ? <p className="settings-note">Auto plan: {touchPlan.chosen.label} · modelled win {((touchPlan.chosen.prob || 0) * 100).toFixed(0)}% · EV {(touchPlan.chosen.ev * 100).toFixed(1)}%.</p> : null}
             {quoteError ? <p className="broker-error">{quoteError}</p> : null}
             {state.error ? <p className="broker-error">{state.error}</p> : null}
             {!connected ? <p className="settings-note">Connect an account to quote and place contracts.</p> : null}
             {connected && !contracts ? <p className="settings-note">Loading the venue contract rules for this market…</p> : null}
-            <div className="broker-disclaimer"><Icon name="warning" size={14} /> Touch contracts are binary options. The barrier is a price level, not a forecast.</div>
+            <div className="broker-disclaimer"><Icon name="warning" size={14} /> Binary contracts can lose the full stake. Multipliers have no expiry and can stop out at the limit order.</div>
           </section>
         </div>
       ) : null}
@@ -291,14 +481,17 @@ export default function BrokerModal({ open, onClose, broker, symbolInfo, contrac
             <div className="broker-position" key={p.id}>
               <div>
                 <strong>{p.contractType} · {p.symbol}</strong>
-                <span>{p.side} · {p.duration}{p.unit} · barrier {fmtPrice(p.barrier, decimals)}</span>
+                <span>{p.side} · {p.kind === 'multiplier' ? `x${p.multiplier}` : `${p.duration}${p.unit}`} · {p.barrier != null ? `barrier ${fmtPrice(p.barrier, decimals)}` : 'no barrier'}</span>
               </div>
               <div className="broker-position__right">
                 <span className={`broker-status is-${p.status}`}>{p.status}</span>
                 <strong className={p.profit >= 0 ? 'up' : 'down'}>{p.profit >= 0 ? '+' : ''}{Number(p.profit || 0).toFixed(2)} {currency}</strong>
+                {p.kind === 'multiplier' && p.status === 'open' ? (
+                  <button type="button" className="btn btn--soft btn--sm" onClick={() => broker.closePosition(p.id).catch(err => setMessage(err.message))}>Close</button>
+                ) : null}
               </div>
             </div>
-          )) : <p className="settings-note">No contracts yet. Place a Touch or No Touch ticket to open one.</p>}
+          )) : <p className="settings-note">No contracts yet. Place a Touch, Rise/Fall or Multiplier ticket to open one.</p>}
         </div>
       ) : null}
     </Modal>

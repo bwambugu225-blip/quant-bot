@@ -74,15 +74,20 @@ function clampTicks(ticks, lo, hi) {
   return Math.max(lo, Math.min(hi, Math.round(Number(ticks) || lo)));
 }
 
-export function buildRiseFallProposal({ side, stake, ticks = 5, symbol, currency = CURRENCY }) {
+export function buildRiseFallProposal({ side, stake, ticks = 5, duration, unit = 't', symbol, currency = CURRENCY }) {
+  const amount = +(+stake).toFixed(2);
+  if (!(amount >= MIN_TOUCH_STAKE)) throw new Error(`Stake must be at least ${MIN_TOUCH_STAKE}`);
+  const rawUnit = String(unit || 't').toLowerCase();
+  const durationUnit = ['t', 'm', 'h', 'd'].includes(rawUnit) ? rawUnit : 't';
+  const value = Math.max(1, Math.round(Number(duration ?? ticks) || 5));
   return {
     contract_type: riseFallContract(side),
     underlying_symbol: symbol,
-    amount: +(+stake).toFixed(2),
+    amount,
     basis: 'stake',
     currency,
-    duration: clampTicks(ticks, RISE_FALL_MIN_TICKS, RISE_FALL_MAX_TICKS),
-    duration_unit: 't',
+    duration: durationUnit === 't' ? clampTicks(value, RISE_FALL_MIN_TICKS, RISE_FALL_MAX_TICKS) : value,
+    duration_unit: durationUnit,
   };
 }
 

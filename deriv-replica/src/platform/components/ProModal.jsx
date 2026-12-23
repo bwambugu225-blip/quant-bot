@@ -2,6 +2,7 @@ import React from 'react';
 import Modal from './Modal.jsx';
 import Icon from './Icon.jsx';
 import { fmtPrice, fmtPct } from '../format.js';
+import { multiplierLimitFromPrices } from '../../lib/contracts.js';
 
 const REASONS = {
   'warming-up': 'Warming up',
@@ -116,8 +117,8 @@ function EdgeList({ scan, onSelectSymbol }) {
                 title={`Open ${row.symbol}`}
               >
                 <span className="pro-edge__id"><strong>{row.symbol}</strong><span>{row.name}</span></span>
-                <span className="pro-edge__trade"><strong>{row.label}</strong><span>{row.expiryLabel} · {row.barrierPct.toFixed(3)}%</span></span>
-                <span className="pro-edge__nums"><strong>{row.confidence}%</strong><span>{fmtPct(row.ev * 100, 1)} EV</span></span>
+                <span className="pro-edge__trade"><strong>{row.label}</strong><span>{row.tradeType === 'multiplier' ? `x${row.multiplier} · ${row.riskReward}R` : row.tradeType === 'risefall' ? row.expiryLabel : `${row.expiryLabel} · ${row.barrierPct.toFixed(3)}%`}</span></span>
+                <span className="pro-edge__nums"><strong>{row.confidence}%</strong><span>{row.ev != null ? `${fmtPct(row.ev * 100, 1)} EV` : 'risk plan'}</span></span>
                 {isFirst ? <span className="pill pill--up">FIRST</span> : null}
               </button>
             );
@@ -150,7 +151,7 @@ export default function ProModal({
 
   const scan = pro.scan || EMPTY_SCAN;
   const ranked = scan.ranked || [];
-  const modeRows = previewMode === 'auto' ? ranked : ranked.filter(row => row.side === previewMode);
+  const modeRows = previewMode === 'auto' ? ranked : ranked.filter(row => (row.tradeType || row.side) === previewMode);
   const bestRow = modeRows[0] || null;
   const overallRow = ranked[0] || null;
   const decision = bestRow?.decision || null;
@@ -164,7 +165,7 @@ export default function ProModal({
   const spot = Number(activePrice) > 0 ? fmtPrice(activePrice, activeDecimals) : '—';
   const summary = pro.summary || { settled: 0, wins: 0, losses: 0, pnl: 0, winRate: null, open: 0 };
   const firstEdge = scan.first || null;
-  const previewLabel = previewMode === 'touch' ? 'Touch' : previewMode === 'no_touch' ? 'No Touch' : 'Both';
+  const previewLabel = ({ touch: 'Touch', no_touch: 'No Touch', risefall: 'Rise/Fall', multiplier: 'Multipliers' })[previewMode] || 'All families';
 
   const updateConfig = patch => {
     const next = { ...config, ...patch };
@@ -183,37 +184,70 @@ export default function ProModal({
     if (!trade || !bestRow) return;
     if (!connected) { setMessage('Connect a Deriv account first.'); return; }
     if (real && !allowReal) { setMessage('Tick the real-money confirmation first.'); return; }
+    const tradeType = decision.tradeType || decision.side;
+    const common = {
+      symbol: bestRow.symbol,
+      source: 'pro',
+      signal: {
+        tradeType,
+        bias: decision.bias,
+        score: decision.score,
+        confidence: decision.confidence,
+        timeframeId: decision.timeframeId,
+        label: decision.label,
+        reasons: decision.rationale.slice(0, 2),
+      },
+      prob: decision.prob,
+      onResult: result => {
+        if (!result?.ok) setMessage(result.error || 'Order rejected');
+      },
+    };
     try {
-      broker.placeTouch({
-        side: decision.side,
-        barrier: decision.barrier,
-        stake: Number(stake),
-        duration: decision.duration,
-        unit: decision.unit,
-        symbol: bestRow.symbol,
-        source: 'pro',
-        signal: {
-          bias: decision.bias,
-          score: decision.score,
-          confidence: decision.confidence,
-          timeframeId: decision.timeframeId,
-          label: decision.label,
-          reasons: decision.rationale.slice(0, 2),
-        },
-        prob: decision.prob,
-        minEdge: decision.minEdge,
-        spot: decision.price,
-        direction: decision.direction,
-        barrierPct: decision.barrierPct,
-        seconds: decision.expirySeconds,
-        barrierDecimals: decision.decimals ?? activeDecimals,
-        alternatives: decision.plan?.options || [],
-        rules: decision.rules,
-        tickSeconds: decision.tickSeconds,
-        onResult: result => {
-          if (!result?.ok) setMessage(result.error || 'Order rejected');
-        },
-      });
+      if (tradeType === 'multiplier') {
+        const limits = multiplierLimitFromPrices({
+          side: decision.direction,
+          entry: decision.price,
+          stop: decision.stopPrice,
+          target: decision.targetPrice,
+          stake: Number(stake),
+          multiplier: decision.multiplier,
+        });
+        broker.placeMultiplier({
+          ...common,
+          side: decision.direction,
+          stake: Number(stake),
+          multiplier: decision.multiplier,
+          stopLoss: limits?.stopLoss ?? decision.stopLoss,
+          takeProfit: limits?.takeProfit ?? decision.takeProfit,
+        });
+      } else if (tradeType === 'risefall') {
+        broker.placeRiseFall({
+          ...common,
+          side: decision.direction,
+          stake: Number(stake),
+          duration: decision.duration,
+          unit: decision.unit,
+          minEdge: decision.minEdge,
+        });
+      } else {
+        broker.placeTouch({
+          ...common,
+          side: decision.side,
+          barrier: decision.barrier,
+          stake: Number(stake),
+          duration: decision.duration,
+          unit: decision.unit,
+          minEdge: decision.minEdge,
+          spot: decision.price,
+          direction: decision.direction,
+          barrierPct: decision.barrierPct,
+          seconds: decision.expirySeconds,
+          barrierDecimals: decision.decimals ?? activeDecimals,
+          alternatives: decision.plan?.options || [],
+          rules: decision.rules,
+          tickSeconds: decision.tickSeconds,
+        });
+      }
       setMessage(`Proposal sent for ${bestRow.symbol}. The venue quote will fill the order.`);
     } catch (err) {
       setMessage(err.message || 'Order rejected');
@@ -239,7 +273,7 @@ export default function ProModal({
       open={open}
       onClose={onClose}
       title="APEX Pro"
-      subtitle="All-market Touch / No Touch scan, an explicit decision and a guarded autotrader."
+      subtitle="All-market Touch, Rise/Fall and Multiplier scan with an explicit decision and a guarded autotrader."
       size="lg"
     >
       <div className="broker-tabs" role="tablist">
@@ -321,7 +355,7 @@ export default function ProModal({
               <h3>{scan.scanning ? 'SCANNING ALL MARKETS' : 'NO EDGE YET'}</h3>
               <p>
                 {scan.scanning
-                  ? `Pro is reading ${scan.attempted}/${scan.total} markets. It will show the best Touch / No Touch edge as soon as one clears the gates.`
+                  ? `Pro is reading ${scan.attempted}/${scan.total} markets. It will show the best edge across Touch, Rise/Fall and Multipliers as soon as one clears the gates.`
                   : scan.error
                     ? scan.error
                     : 'No open market currently clears the confidence and expected-value gates. Pro will keep scanning.'}
@@ -336,7 +370,7 @@ export default function ProModal({
 
           <div className="settings-about">
             <Icon name="info" size={15} />
-            <span>Pro is a statistical read built from the same indicators as the chart. It is not a language model, a forecast or a guarantee. Touch / No Touch contracts can lose the full stake.</span>
+            <span>Pro is a statistical read built from the same indicators as the chart. It is not a language model, a forecast or a guarantee. Touch, Rise/Fall and Multiplier contracts can lose the full stake; a multiplier can also stop out.</span>
           </div>
         </div>
       ) : null}
@@ -366,12 +400,32 @@ export default function ProModal({
               <>
                 <div className="pro-metrics">
                   <Metric label="Market" value={bestRow.symbol} />
-                  <Metric label="Barrier" value={`${decision.barrierPct.toFixed(3)}%`} />
-                  <Metric label="Barrier price" value={fmtPrice(decision.barrier, activeDecimals)} />
-                  <Metric label="Expiry" value={decision.expiryLabel} />
-                  <Metric label="Model hit" value={`${(decision.prob * 100).toFixed(1)}%`} tone="is-up" />
-                  <Metric label="Modelled EV" value={fmtPct(decision.ev * 100, 1)} tone={decision.ev >= 0 ? 'is-up' : 'is-down'} />
-                  <Metric label="Venue payout" value={`${Number(decision.quote?.multiple ?? decision.payout ?? 0).toFixed(2)}×`} />
+                  <Metric label="Family" value={decision.tradeType === 'multiplier' ? 'Multipliers' : decision.tradeType === 'risefall' ? 'Rise / Fall' : 'Touch / No Touch'} />
+                  {decision.tradeType === 'multiplier' ? (
+                    <>
+                      <Metric label="Leverage" value={`x${decision.multiplier}`} />
+                      <Metric label="Stop price" value={fmtPrice(decision.stopPrice, activeDecimals)} />
+                      <Metric label="Target price" value={fmtPrice(decision.targetPrice, activeDecimals)} />
+                      <Metric label="Risk / reward" value={`${decision.riskReward}:1`} tone="is-up" />
+                      <Metric label="Stop risk" value={`${decision.riskPct}%`} />
+                    </>
+                  ) : decision.tradeType === 'risefall' ? (
+                    <>
+                      <Metric label="Expiry" value={decision.expiryLabel} />
+                      <Metric label="Model hit" value={`${(decision.prob * 100).toFixed(1)}%`} tone="is-up" />
+                      <Metric label="Modelled EV" value={fmtPct(decision.ev * 100, 1)} tone={decision.ev >= 0 ? 'is-up' : 'is-down'} />
+                      <Metric label="Venue payout" value={`${Number(decision.quote?.multiple ?? decision.payout ?? 0).toFixed(2)}×`} />
+                    </>
+                  ) : (
+                    <>
+                      <Metric label="Barrier" value={`${decision.barrierPct.toFixed(3)}%`} />
+                      <Metric label="Barrier price" value={fmtPrice(decision.barrier, activeDecimals)} />
+                      <Metric label="Expiry" value={decision.expiryLabel} />
+                      <Metric label="Model hit" value={`${(decision.prob * 100).toFixed(1)}%`} tone="is-up" />
+                      <Metric label="Modelled EV" value={fmtPct(decision.ev * 100, 1)} tone={decision.ev >= 0 ? 'is-up' : 'is-down'} />
+                      <Metric label="Venue payout" value={`${Number(decision.quote?.multiple ?? decision.payout ?? 0).toFixed(2)}×`} />
+                    </>
+                  )}
                 </div>
                 <div className="pro-rationale">
                   <h4>Why this ticket</h4>
@@ -387,9 +441,11 @@ export default function ProModal({
                   <div className="settings-row">
                     <span>Preview mode</span>
                     <div className="segmented">
-                      <button type="button" className={previewMode === 'auto' ? 'is-active' : ''} onClick={() => setPreviewMode('auto')}>Both</button>
+                      <button type="button" className={previewMode === 'auto' ? 'is-active' : ''} onClick={() => setPreviewMode('auto')}>All</button>
                       <button type="button" className={previewMode === 'touch' ? 'is-active' : ''} onClick={() => setPreviewMode('touch')}>Touch</button>
                       <button type="button" className={previewMode === 'no_touch' ? 'is-active' : ''} onClick={() => setPreviewMode('no_touch')}>No Touch</button>
+                      <button type="button" className={previewMode === 'risefall' ? 'is-active' : ''} onClick={() => setPreviewMode('risefall')}>Rise/Fall</button>
+                      <button type="button" className={previewMode === 'multiplier' ? 'is-active' : ''} onClick={() => setPreviewMode('multiplier')}>Multipliers</button>
                     </div>
                   </div>
                   <div className="settings-row">
@@ -419,14 +475,14 @@ export default function ProModal({
               <>
                 <p className="pro-stand__copy">
                   {scan.scanning
-                    ? 'Pro is scanning every open market. The first qualifying edge becomes the decision.'
+                    ? 'Pro is scanning every open market. The first qualifying edge across Touch, Rise/Fall and Multipliers becomes the decision.'
                     : ranked.length && !modeRows.length
-                      ? `The scan found edges, but none are ${previewLabel}. Switch the preview mode to Both.`
+                      ? `The scan found edges, but none are ${previewLabel}. Switch the preview mode to All.`
                       : 'No open market currently clears the confidence and expected-value gates. Pro will not force a trade.'}
                 </p>
                 <div className="pro-scan-summary">
-                  <div><span>Touch markets</span><strong>{Math.max(0, scan.attempted - scan.skipped)}/{Math.max(0, scan.total - scan.skipped)}</strong></div>
-                  {scan.skipped ? <div><span>No Touch</span><strong>{scan.skipped}</strong></div> : null}
+                  <div><span>Eligible markets</span><strong>{Math.max(0, scan.attempted - scan.skipped)}/{Math.max(0, scan.total - scan.skipped)}</strong></div>
+                  {scan.skipped ? <div><span>Skipped</span><strong>{scan.skipped}</strong></div> : null}
                   <div><span>Edges</span><strong>{scan.qualified}</strong></div>
                   <div><span>First</span><strong>{firstEdge ? `${firstEdge.symbol} · ${firstEdge.label}` : '—'}</strong></div>
                 </div>
@@ -444,15 +500,19 @@ export default function ProModal({
                 {decision.candidates.map(c => {
                   const isBest = c.side === decision.side && c.direction === decision.direction;
                   return (
-                    <div className={`pro-candidate ${isBest ? 'is-best' : ''}`} key={`${c.side}:${c.direction}`}>
+                    <div className={`pro-candidate ${isBest ? 'is-best' : ''}`} key={`${c.tradeType || c.side}:${c.direction}`}>
                       <div className="pro-candidate__head">
                         <strong>{c.label}</strong>
                         <span>{c.confidence}% · {c.grade}</span>
                       </div>
                       <div className="pro-candidate__meta">
-                        <span>{c.barrierPct.toFixed(3)}% barrier</span>
-                        <span>{c.expiryLabel}</span>
-                        <span>{fmtPct(c.ev * 100, 1)} EV</span>
+                        {c.tradeType === 'multiplier' ? (
+                          <><span>x{c.multiplier}</span><span>{c.riskReward}R</span><span>stop {c.riskPct}%</span></>
+                        ) : c.tradeType === 'risefall' ? (
+                          <><span>{c.expiryLabel}</span><span>{fmtPct(c.ev * 100, 1)} EV</span><span>binary</span></>
+                        ) : (
+                          <><span>{c.barrierPct.toFixed(3)}% barrier</span><span>{c.expiryLabel}</span><span>{fmtPct(c.ev * 100, 1)} EV</span></>
+                        )}
                       </div>
                       <div className="pro-candidate__bar"><span style={{ width: `${c.confidence}%` }} /></div>
                     </div>
@@ -466,7 +526,7 @@ export default function ProModal({
 
           <div className="settings-about">
             <Icon name="warning" size={15} />
-            <span>Touch / No Touch are binary contracts. The barrier is a price level, not a forecast. The broker's live quote gate can reject a ticket whose real payout is worse than the model.</span>
+            <span>Touch and Rise/Fall are binary contracts. Multipliers have no expiry and exit at the stop or target. The broker's live quote gate can reject a ticket whose real payout is worse than the model.</span>
           </div>
         </div>
       ) : null}
@@ -480,7 +540,7 @@ export default function ProModal({
               <p>
                 {pro.armed
                   ? `Scanning ${scan.total} markets · ${scan.timeframeId} · ${scan.qualified} edge${scan.qualified === 1 ? '' : 's'}`
-                  : 'Arm Pro to scan every open market and take the first qualifying Touch / No Touch edge.'}
+                  : 'Arm Pro to scan every open market and take the first qualifying edge from the selected family.'}
               </p>
               <p className="settings-note">{connected ? `${broker.state.accountId} · ${real ? 'REAL' : 'DEMO'} · ${currency} ${Number(broker.state.balance || 0).toFixed(2)}` : 'No broker connected'}</p>
             </div>
@@ -500,9 +560,12 @@ export default function ProModal({
               <div className="settings-row">
                 <span>Mode</span>
                 <div className="segmented">
-                  <button type="button" className={config.mode === 'auto' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'auto' })}>Both</button>
+                  <button type="button" className={config.mode === 'touch_no_touch' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'touch_no_touch' })}>Touch + No Touch</button>
                   <button type="button" className={config.mode === 'touch' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'touch' })}>Touch</button>
                   <button type="button" className={config.mode === 'no_touch' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'no_touch' })}>No Touch</button>
+                  <button type="button" className={config.mode === 'auto' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'auto' })}>All families</button>
+                  <button type="button" className={config.mode === 'risefall' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'risefall' })}>Rise/Fall</button>
+                  <button type="button" className={config.mode === 'multiplier' ? 'is-active' : ''} onClick={() => updateConfig({ mode: 'multiplier' })}>Multipliers</button>
                 </div>
               </div>
               <div className="settings-row">
@@ -572,8 +635,8 @@ export default function ProModal({
               <div className="pro-trades">
                 {pro.trades.slice(0, 6).map((t, i) => (
                   <div className="pro-trade" key={`${t.at}-${i}`}>
-                    <div><strong>{t.symbol || '—'} · {t.label}</strong><span>{t.barrierPct.toFixed(3)}% · {t.expiryLabel}</span></div>
-                    <div><strong>{t.confidence}%</strong><span>{fmtPct(t.ev * 100, 1)} EV</span></div>
+                    <div><strong>{t.symbol || '—'} · {t.label}</strong><span>{t.tradeType === 'multiplier' ? `x${t.multiplier} · ${t.riskReward}R` : t.tradeType === 'risefall' ? t.expiryLabel : `${t.barrierPct.toFixed(3)}% · ${t.expiryLabel}`}</span></div>
+                    <div><strong>{t.confidence}%</strong><span>{t.ev != null ? `${fmtPct(t.ev * 100, 1)} EV` : 'risk plan'}</span></div>
                   </div>
                 ))}
               </div>
@@ -582,7 +645,7 @@ export default function ProModal({
 
           <div className="settings-about">
             <Icon name="warning" size={15} />
-            <span>Autotrading scans every open market that offers Touch / No Touch and takes the first edge that clears the gates. It is session-only and stops on account change, logout, the trade cap, the session loss cap or two consecutive losses. It is still a statistical filter, not a guarantee.</span>
+            <span>Autotrading scans every open market for the selected family (Touch + No Touch by default), excludes multipliers on synthetic volatility indices, and takes the first edge that clears the gates. It is session-only and stops on account change, logout, the trade cap, the session loss cap or two consecutive losses. It is still a statistical filter, not a guarantee.</span>
           </div>
         </div>
       ) : null}

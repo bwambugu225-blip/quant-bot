@@ -91,7 +91,7 @@ export function useProAutotrader(broker, input) {
           if (!ref.current.armed) return;
           const minConfidence = Number(ref.current.config.minConfidence) || 0;
           const minEdge = Number(ref.current.config.minEdge) || 0;
-          if (row.decision.confidence < minConfidence || row.decision.ev < minEdge) return;
+          if (row.decision.confidence < minConfidence || (row.decision.ev != null && row.decision.ev < minEdge)) return;
           ref.current.considerEdge(row);
           sync();
         },

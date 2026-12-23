@@ -8,6 +8,8 @@
 import { barrierFromPercent } from '../../lib/contracts.js';
 import { planTouch, sigmaPerSecond } from '../../lib/touch.js';
 import { tfSeconds } from '../periods.js';
+import { buildRiseFallCandidate } from './risefall.js';
+import { buildMultiplierCandidate } from './multiplier.js';
 
 const REGIME = { Expanding: 'expansion', Compressed: 'compression', Normal: 'normal' };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -111,7 +113,7 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
   else if (analysis.pa?.state === 'armed') confidence -= 2;
   if (conflict) confidence -= 12;
   if (!agg) confidence -= 4;
-  confidence = Math.round(clamp(confidence, 0, 99));
+  confidence = Math.round(clamp(confidence, 0, 98));
 
   const insights = [
     {
@@ -163,6 +165,18 @@ function buildInsights({ analysis, multi, lastPrice, decimals = 2, timeframeId =
       weight: Math.abs(Number(c.volume?.score) || 0),
     },
   ];
+
+  const smc = analysis.smc;
+  if (smc?.ready) {
+    insights.push({
+      id: 'smc',
+      title: 'Smart SMC',
+      value: `${smc.bias === 'neutral' ? 'Neutral' : smc.bias === 'bullish' ? 'Bullish' : 'Bearish'} · ${smc.score}`,
+      detail: `${smc.choch ? `CHoCH ${smc.choch.dir}` : smc.bos ? `BOS ${smc.bos.dir}` : smc.structure} · ${smc.orderBlock ? `${smc.orderBlock.kind} OB ${smc.orderBlock.state}` : 'no OB'} · ${smc.location?.zone || 'range'}`,
+      tone: smc.bias === 'bullish' ? 'up' : smc.bias === 'bearish' ? 'down' : 'flat',
+      weight: Math.abs(smc.score - 50) / 50,
+    });
+  }
 
   if (patterns.length) {
     const p = patterns[0];
@@ -283,6 +297,7 @@ export function buildProDecision({
   maxPct,
   contracts = null,
   tickSeconds = 1,
+  stake = 1,
 } = {}) {
   const insights = buildInsights({ analysis, multi, lastPrice, decimals, timeframeId });
   if (!insights.ready) return standAside(insights, 'warming-up');
@@ -297,7 +312,7 @@ export function buildProDecision({
   });
   if (!(Number(price) > 0) || !(sigma > 0)) return standAside(insights, 'no-volatility');
 
-  const selectedMode = ['auto', 'touch', 'no_touch'].includes(mode) ? mode : 'auto';
+  const selectedMode = ['auto', 'touch_no_touch', 'touch', 'no_touch', 'risefall', 'multiplier'].includes(mode) ? mode : 'touch_no_touch';
   const floor = Number(minConfidence) || 0;
   const edgeFloor = Number(minEdge) || 0;
   const candidates = [];
@@ -305,6 +320,7 @@ export function buildProDecision({
 
   const structureState = analysis.pa?.state || 'wait';
   const addCandidate = (side, direction) => {
+    if (contracts && contracts.hasTouch === false) return;
     if (side === 'touch' && structureState === 'wait') return;
     const key = `${side}:${direction}`;
     if (seen.has(key)) return;
@@ -332,7 +348,7 @@ export function buildProDecision({
     if (side === 'no_touch' && insights.regime === 'compression') confidence += 4;
     if (side === 'touch' && insights.regime === 'expansion') confidence += 4;
     if (side === 'touch' && insights.regime === 'compression') confidence -= 8;
-    confidence = Math.round(clamp(confidence, 0, 99));
+    confidence = Math.round(clamp(confidence, 0, 98));
 
     const candidateScore = confidence * 0.6 + plan.chosen.prob * 100 * 0.25 + Math.max(0, plan.chosen.ev * 100) * 0.15;
     const warnings = [...insights.warnings];
@@ -351,6 +367,7 @@ export function buildProDecision({
     ].filter(Boolean);
 
     candidates.push({
+      tradeType: side,
       side,
       direction,
       label: `${side === 'touch' ? 'TOUCH' : 'NO TOUCH'} ${direction.toUpperCase()}`,
@@ -374,21 +391,37 @@ export function buildProDecision({
     });
   };
 
-  if (insights.bias === 'bullish') {
-    if (selectedMode !== 'no_touch') addCandidate('touch', 'above');
-    if (selectedMode !== 'touch') addCandidate('no_touch', 'below');
-  } else if (insights.bias === 'bearish') {
-    if (selectedMode !== 'no_touch') addCandidate('touch', 'below');
-    if (selectedMode !== 'touch') addCandidate('no_touch', 'above');
-  } else {
-    if (selectedMode !== 'no_touch') {
-      addCandidate('touch', 'above');
-      addCandidate('touch', 'below');
+  if (selectedMode === 'auto' || selectedMode === 'touch_no_touch' || selectedMode === 'touch' || selectedMode === 'no_touch') {
+    if (insights.bias === 'bullish') {
+      if (selectedMode !== 'no_touch') addCandidate('touch', 'above');
+      if (selectedMode !== 'touch') addCandidate('no_touch', 'below');
+    } else if (insights.bias === 'bearish') {
+      if (selectedMode !== 'no_touch') addCandidate('touch', 'below');
+      if (selectedMode !== 'touch') addCandidate('no_touch', 'above');
+    } else {
+      if (selectedMode !== 'no_touch') {
+        addCandidate('touch', 'above');
+        addCandidate('touch', 'below');
+      }
+      if (selectedMode !== 'touch') {
+        addCandidate('no_touch', 'above');
+        addCandidate('no_touch', 'below');
+      }
     }
-    if (selectedMode !== 'touch') {
-      addCandidate('no_touch', 'above');
-      addCandidate('no_touch', 'below');
-    }
+  }
+
+  if (selectedMode === 'auto' || selectedMode === 'risefall') {
+    const rise = buildRiseFallCandidate({
+      insights, analysis, contracts, symbol: symbolInfo?.symbol, edgeFloor, payout: 1.9, tickSeconds,
+    });
+    if (rise) candidates.push(rise);
+  }
+
+  if (selectedMode === 'auto' || selectedMode === 'multiplier') {
+    const mult = buildMultiplierCandidate({
+      insights, analysis, contracts, symbol: symbolInfo?.symbol, stake, minConfidence: Math.max(68, floor),
+    });
+    if (mult) candidates.push(mult);
   }
 
   candidates.sort((a, b) => b.score - a.score);
@@ -398,13 +431,14 @@ export function buildProDecision({
   if (best.confidence < floor) {
     return standAside(insights, 'low-confidence', { candidates, best });
   }
-  if (best.ev < edgeFloor) {
+  if (best.ev != null && best.ev < edgeFloor) {
     return standAside(insights, 'thin-edge', { candidates, best });
   }
 
   return {
     ready: true,
     action: 'trade',
+    tradeType: best.tradeType || best.side,
     ...best,
     bias: insights.bias,
     score: insights.score,

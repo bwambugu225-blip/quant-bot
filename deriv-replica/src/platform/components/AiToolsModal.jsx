@@ -11,6 +11,7 @@ const ICONS = {
   regression: 'chart',
   patterns: 'sparkles',
   liquidity: 'layers',
+  smc: 'layers',
 };
 
 export default function AiToolsModal({ open, onClose, onRun, onClear, analysis, symbolInfo }) {

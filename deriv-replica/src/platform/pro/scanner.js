@@ -1,6 +1,7 @@
 import { analyze } from '../analysis.js';
 import { buildProDecision } from './decision.js';
 import { TOUCH_MODEL_SHRINK, tickSecondsFor, touchProbability } from '../../lib/touch.js';
+import { buildMultiplierProposal, buildRiseFallProposal } from '../../lib/contracts.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -64,8 +65,7 @@ function modelledProbability(decision, seconds) {
   return +(0.5 + (modelled - 0.5) * TOUCH_MODEL_SHRINK).toFixed(4);
 }
 
-async function quoteDecision(feed, decision, symbol) {
-  if (!feed?.request || decision.action !== 'trade' || !decision.plan?.chosen) return null;
+async function quoteTouchDecision(feed, decision, symbol) {
   const chosen = decision.plan.chosen;
   const options = [
     chosen,
@@ -132,6 +132,61 @@ async function quoteDecision(feed, decision, symbol) {
   return { ask: null, payout: null, multiple: null, ev: null, error: lastError?.message || 'Quote rejected' };
 }
 
+async function quoteBinaryDecision(feed, decision, symbol) {
+  try {
+    const raw = buildRiseFallProposal({
+      side: decision.direction,
+      stake: 1,
+      duration: decision.duration,
+      unit: decision.unit,
+      symbol,
+      currency: 'USD',
+    });
+    const msg = await feed.request({ proposal: 1, ...raw }, 15000);
+    const proposal = msg.proposal;
+    if (!proposal) throw new Error('No proposal returned');
+    const ask = Number(proposal.ask_price) || 0;
+    const payout = Number(proposal.payout) || 0;
+    if (!(ask > 0) || !(payout > 0)) throw new Error('Quote has no payout');
+    const multiple = payout / ask;
+    const ev = Number.isFinite(Number(decision.prob)) ? Number(decision.prob) * multiple - 1 : null;
+    decision.ev = ev;
+    return { ask, payout, multiple, ev, error: null };
+  } catch (err) {
+    return { ask: null, payout: null, multiple: null, ev: null, error: err.message || 'Quote rejected' };
+  }
+}
+
+async function quoteMultiplierDecision(feed, decision, symbol) {
+  try {
+    const raw = buildMultiplierProposal({
+      side: decision.direction,
+      stake: 1,
+      multiplier: decision.multiplier,
+      symbol,
+      currency: 'USD',
+      stopLoss: decision.stopLoss,
+      takeProfit: decision.takeProfit,
+    });
+    const msg = await feed.request({ proposal: 1, ...raw }, 15000);
+    const proposal = msg.proposal;
+    if (!proposal) throw new Error('No proposal returned');
+    const ask = Number(proposal.ask_price) || 0;
+    if (!(ask > 0)) throw new Error('Quote has no ask price');
+    return { ask, payout: null, multiple: null, ev: null, error: null };
+  } catch (err) {
+    return { ask: null, payout: null, multiple: null, ev: null, error: err.message || 'Quote rejected' };
+  }
+}
+
+async function quoteDecision(feed, decision, symbol) {
+  if (!feed?.request || decision.action !== 'trade') return null;
+  if (decision.tradeType === 'multiplier') return quoteMultiplierDecision(feed, decision, symbol);
+  if (decision.tradeType === 'risefall') return quoteBinaryDecision(feed, decision, symbol);
+  if (!decision.plan?.chosen) return null;
+  return quoteTouchDecision(feed, decision, symbol);
+}
+
 export function rankScans(rows = []) {
   return rows
     .filter(row => row?.decision?.action === 'trade')
@@ -174,7 +229,7 @@ export async function scanMarkets({
       const contracts = feed.contractsFor
         ? await getContractsWithRetry(feed, info.symbol, tickSeconds)
         : null;
-      if (contracts && !contracts.hasTouch) {
+      if (contracts && !contracts.hasTouch && !contracts.hasRiseFall && !contracts.hasMultiplier) {
         skipped += 1;
         onProgress?.({
           scanning: true,
@@ -236,6 +291,7 @@ export async function scanMarkets({
         analysis,
         decision,
         action: decision.action,
+        tradeType: decision.tradeType || decision.side || null,
         side: decision.side || null,
         direction: decision.direction || null,
         label: decision.label || 'STAND ASIDE',
@@ -243,6 +299,12 @@ export async function scanMarkets({
         grade: decision.grade,
         ev: decision.ev ?? null,
         prob: decision.prob ?? null,
+        multiplier: decision.multiplier ?? null,
+        riskReward: decision.riskReward ?? null,
+        riskPct: decision.riskPct ?? null,
+        rewardPct: decision.rewardPct ?? null,
+        stopPrice: decision.stopPrice ?? null,
+        targetPrice: decision.targetPrice ?? null,
         quote: decision.quote || null,
         barrierPct: decision.barrierPct ?? null,
         expiryLabel: decision.expiryLabel || null,

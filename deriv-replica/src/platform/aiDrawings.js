@@ -12,6 +12,9 @@ const COLORS = {
   regression: '#0891b2',
   pattern: '#db2777',
   liquidity: '#64748b',
+  demand: '#16a34a',
+  supply: '#dc2626',
+  fvg: '#7c3aed',
 };
 
 function point(candles, i, value) {
@@ -205,6 +208,39 @@ export function aiLiquidity(candles) {
   return out;
 }
 
+export function aiSmartSMC(candles, analysis) {
+  const smc = analysis?.smc;
+  if (!smc?.ready || !candles?.length) return [];
+  const n = candles.length - 1;
+  const out = [];
+  for (const block of (smc.orderBlocks || []).filter(b => b.state !== 'broken').slice(0, 2)) {
+    const color = block.kind === 'demand' ? COLORS.demand : COLORS.supply;
+    out.push({
+      name: 'rect',
+      points: [point(candles, block.origin, block.hi), point(candles, n, block.lo)],
+      styles: lineStyle(color, block.state === 'fresh' ? 'solid' : 'dashed', 1),
+      extendData: { ai: true, label: `${block.kind === 'demand' ? 'Demand' : 'Supply'} order block · ${block.state}` },
+    });
+  }
+  for (const gap of (smc.fvgs || []).filter(g => g.state === 'open').slice(0, 2)) {
+    out.push({
+      name: 'rect',
+      points: [point(candles, gap.at, gap.hi), point(candles, n, gap.lo)],
+      styles: lineStyle(COLORS.fvg, 'dashed', 1),
+      extendData: { ai: true, label: `${gap.dir === 'up' ? 'Bullish' : 'Bearish'} FVG` },
+    });
+  }
+  for (const pool of [smc.liquidity?.nearestAbove, smc.liquidity?.nearestBelow].filter(Boolean)) {
+    out.push({
+      name: 'simpleTag',
+      points: [{ timestamp: candles[n].timestamp, value: pool.price }],
+      styles: { line: { color: COLORS.liquidity, size: 1, style: 'dashed' }, text: { color: COLORS.liquidity, size: 10 } },
+      extendData: `${pool.kind === 'buy' ? 'Buy-side' : 'Sell-side'} liquidity${pool.swept ? ' (swept)' : ''}`,
+    });
+  }
+  return out;
+}
+
 export const AI_TOOLS = Object.freeze([
   { id: 'trendline', label: 'AI trendline', hint: 'Confirmed swing pivots, extended as a ray.' },
   { id: 'channel', label: 'AI channel', hint: 'Pivot trendline plus the opposite swing.' },
@@ -213,6 +249,7 @@ export const AI_TOOLS = Object.freeze([
   { id: 'regression', label: 'AI regression', hint: 'Linear fit with ±2σ bands.' },
   { id: 'patterns', label: 'AI patterns', hint: 'Engulfing, stars, hammers and breakouts.' },
   { id: 'liquidity', label: 'AI liquidity', hint: 'Equal highs and lows.' },
+  { id: 'smc', label: 'Smart SMC', hint: 'Order blocks, open FVGs and liquidity pools.' },
 ]);
 
 export function buildAiOverlays(id, candles, analysis) {
@@ -224,6 +261,7 @@ export function buildAiOverlays(id, candles, analysis) {
     case 'regression': return aiRegression(candles);
     case 'patterns': return aiPatterns(candles, analysis);
     case 'liquidity': return aiLiquidity(candles);
+    case 'smc': return aiSmartSMC(candles, analysis);
     default: return [];
   }
 }

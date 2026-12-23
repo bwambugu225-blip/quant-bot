@@ -7,6 +7,7 @@ import {
   superTrendSeries, pivotPoints, volumeProfile, lastOf,
 } from '../lib/indicators.js';
 import { analyzePriceAction, findSwings, labelSwings } from '../lib/priceAction.js';
+import { analyzeSmartSMC } from '../lib/smc.js';
 import { rangeStats } from './candles.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
@@ -66,9 +67,9 @@ function scoreMomentum(candles, snap) {
 
 function scoreStructure(pa, marks) {
   let s = 0;
-  if (pa?.bias === 'bullish') s += 0.4;
-  if (pa?.bias === 'bearish') s -= 0.4;
-  if (pa?.state === 'confirmed') s += pa.bias === 'bearish' ? -0.2 : 0.2;
+  if (pa?.bias === 'bullish' || pa?.bias === 'up') s += 0.4;
+  if (pa?.bias === 'bearish' || pa?.bias === 'down') s -= 0.4;
+  if (pa?.state === 'confirmed') s += pa.bias === 'bearish' || pa.bias === 'down' ? -0.2 : 0.2;
   if (pa?.bos) s += pa.bos.dir === 'up' ? 0.2 : -0.2;
   if (pa?.choch) s += pa.choch.dir === 'up' ? 0.2 : -0.2;
   const recent = (marks || []).slice(-6);
@@ -281,6 +282,7 @@ export function analyze(candles, opts = {}) {
   snap.ema50 = last(emaSeries(closes, 50));
   snap.ema200 = last(emaSeries(closes, 200));
   const pa = analyzePriceAction(candles, { pip: opts.pip ?? 2 });
+  const smc = analyzeSmartSMC(candles, { pip: opts.pip ?? 2, pa });
   const swings = findSwings(candles, 3, 180);
   const marks = labelSwings(swings.highs, swings.lows);
   const levels = keyLevels(candles, swings, snap);
@@ -288,7 +290,7 @@ export function analyze(candles, opts = {}) {
   const divergences = detectDivergences(candles, snap);
   const confluence = confluenceScore(candles, snap, pa, marks);
   const stats = rangeStats(candles);
-  return { snap, pa, swings, marks, levels, patterns, divergences, confluence, stats };
+  return { snap, pa, smc, swings, marks, levels, patterns, divergences, confluence, stats };
 }
 
 const TF_WEIGHTS = { '1m': 0.1, '5m': 0.15, '15m': 0.2, '1h': 0.2, '4h': 0.2, '1d': 0.15 };

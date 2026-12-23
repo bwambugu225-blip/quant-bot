@@ -6,7 +6,7 @@
 // share a stream without multiplying the venue's request rate.
 import { barFromOhlc, decimalsFromPip, toBar, toBars, weekly } from './candles.js';
 import { timeframe } from './periods.js';
-import { tickSecondsFor, touchRulesFromContracts } from '../lib/touch.js';
+import { tickSecondsFor, tradeRulesFromContracts } from '../lib/touch.js';
 
 export const PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public';
 
@@ -322,7 +322,7 @@ export class MarketFeed {
     if (!force && hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data;
     const res = await this.request({ contracts_for: key }, 15000);
     const data = {
-      ...touchRulesFromContracts(res.contracts_for, { tickSeconds: tickSeconds ?? tickSecondsFor(key) }),
+      ...tradeRulesFromContracts(res.contracts_for, { tickSeconds: tickSeconds ?? tickSecondsFor(key) }),
       symbol: key,
       at: Date.now(),
     };

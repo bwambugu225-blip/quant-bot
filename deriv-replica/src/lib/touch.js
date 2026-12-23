@@ -279,6 +279,63 @@ export function touchRulesFromContracts(contracts, { tickSeconds = 1 } = {}) {
   };
 }
 
+function durationWindows(rows, tickSeconds = 1) {
+  const windows = {};
+  for (const row of rows) {
+    const min = parseDurationDescriptor(row.min_contract_duration);
+    const max = parseDurationDescriptor(row.max_contract_duration);
+    if (!min || !max) continue;
+    const minSeconds = descriptorSeconds(min, tickSeconds);
+    const maxSeconds = descriptorSeconds(max, tickSeconds);
+    if (!(minSeconds > 0) || !(maxSeconds >= minSeconds)) continue;
+    const type = row.expiry_type || (min.unit === 't' ? 'tick' : min.unit === 'd' ? 'daily' : 'intraday');
+    const prev = windows[type] || { minSeconds: 0, maxSeconds: Infinity };
+    windows[type] = {
+      minSeconds: Math.max(prev.minSeconds, minSeconds),
+      maxSeconds: Math.min(prev.maxSeconds, maxSeconds),
+      ...(type === 'tick' ? { minTicks: min.duration, maxTicks: max.duration } : {}),
+    };
+  }
+  for (const [type, window] of Object.entries(windows)) {
+    if (window.maxSeconds < window.minSeconds) delete windows[type];
+  }
+  return windows;
+}
+
+function multiplierOptions(rows) {
+  const values = new Set();
+  for (const row of rows) {
+    const raw = row.multiplier_range ?? row.multiplier ?? row.multipliers ?? '';
+    if (Array.isArray(raw)) raw.forEach(v => { const n = Number(v); if (n > 0) values.add(n); });
+    else String(raw).split(/[,\s]+/).forEach(v => { const n = Number(v); if (n > 0) values.add(n); });
+  }
+  return [...values].sort((a, b) => a - b);
+}
+
+export function tradeRulesFromContracts(contracts, { tickSeconds = 1 } = {}) {
+  const base = touchRulesFromContracts(contracts, { tickSeconds });
+  const rows = Array.isArray(contracts?.available) ? contracts.available : [];
+  const callRows = rows.filter(r => r && (r.contract_type === 'CALL' || r.contract_type === 'PUT'));
+  const multiplierRows = rows.filter(r => r && (r.contract_type === 'MULTUP' || r.contract_type === 'MULTDOWN'));
+  const riseFallWindows = durationWindows(callRows, tickSeconds);
+  const riseFallValues = Object.values(riseFallWindows);
+  const multipliers = multiplierRows.length ? multiplierOptions(multiplierRows) : (Array.isArray(contracts?.multipliers) ? contracts.multipliers : []);
+  return {
+    ...base,
+    hasRiseFall: rows.length ? callRows.length > 0 && riseFallValues.length > 0 : !!contracts?.hasRiseFall,
+    riseFall: {
+      windows: riseFallWindows,
+      minSeconds: riseFallValues.length ? Math.min(...riseFallValues.map(w => w.minSeconds)) : null,
+      maxSeconds: riseFallValues.length ? Math.max(...riseFallValues.map(w => w.maxSeconds)) : null,
+      tickSeconds,
+    },
+    hasMultiplier: rows.length ? multiplierRows.length > 0 : !!contracts?.hasMultiplier,
+    multipliers,
+    minMultiplier: multipliers[0] ?? null,
+    maxMultiplier: multipliers.at(-1) ?? null,
+  };
+}
+
 export function tickSecondsFor(symbol) {
   return /^1HZ/i.test(String(symbol || '')) ? 1 : 2;
 }

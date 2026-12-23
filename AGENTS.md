@@ -11,14 +11,18 @@ terminal for Deriv synthetic digit markets. It does three things:
   tick**. There is no digit tick selector.
 - **Touch / No Touch** (`ONETOUCH` / `NOTOUCH`) with a percentage barrier and an
   expiry chosen in **seconds or minutes**.
+- **Multipliers** (`MULTUP` / `MULTDOWN`) with no expiry, a venue multiplier and
+  explicit stop and target limit orders. They are offered on non-volatility
+  markets only; the synthetic `R_*` / `1HZ*` indices stay on Touch and Rise/Fall.
 
 The chart is always **15-tick bars**. One confluence engine, **PULSE**, scores
 trend, momentum and market structure, reads the digit distribution and proposes
-a plan for each family. An opt-in **adaptive autopilot trades Touch / No Touch
-only**: it sizes each contract against a risk budget, calibrates the barrier
-from volatility and picks a seconds or minutes expiry automatically. There is
-no AI chat, no multipliers, no watchlist, no strategy builder and no backtester
-in the UI.
+a plan for each family. An opt-in **adaptive autopilot defaults to Touch / No Touch**: it sizes each
+contract against a risk budget, calibrates the barrier from volatility and
+picks the shortest venue-valid expiry automatically. Rise/Fall and Multipliers
+remain available as explicit modes, with their own risk lanes. **Smart SMC** adds order blocks, fair-value gaps, liquidity
+pools, premium/discount location and CHoCH/BOS events to the analysis. There is
+no AI chat, no watchlist, no strategy builder and no backtester in the UI.
 
 PULSE is a statistical filter, not a forecast. Nothing in the app guarantees a
 tick; the footer says so and the copy should keep saying so.
@@ -67,7 +71,14 @@ src/
     format.js           USD/KES display and stake helpers
     symbols.js          61-market catalogue (the desk filters to 12)
     priceAction.js      structure/FVG/trigger reads used by PULSE
+    smc.js              Smart Money Concepts read: order blocks, FVGs, liquidity
     indicators.js       indicator series library used by PULSE
+  platform/
+    pro/decision.js     Pro insight, candidate ladder and risk gate
+    pro/risefall.js     Rise/Fall candidate builder
+    pro/multiplier.js   Multiplier candidate builder (non-vol markets only)
+    pro/scanner.js      all-market scan and venue quote gate
+    pro/autotrader.js   guarded three-family controller
 ```
 
 Legacy modules (`aiEngine`, `aiContext`, `aiTrader`, `localAi`, `marketWatch`,
@@ -188,6 +199,8 @@ Neon is reserved for live state.
   recommendations, payout maths.
 - `signalEngine.test.mjs` — warming-up guard, uptrend/downtrend/flat bias,
   Rise/Fall routing, Touch direction, digit integration.
+- `smc.test.mjs` — Smart SMC order blocks, warm-up guard, venue Rise/Fall and
+  multiplier rules, explicit Pro modes, autotrader dispatch and broker proposals.
 - `digitTrades.test.mjs` — proposal builders and terminal execution/settlement
   for Rise/Fall and Over/Under, including the fixed one-tick digit duration.
 - `touch.test.mjs` — normal helpers, expiry conversion, `contracts_for` parsing,
@@ -324,13 +337,53 @@ autotrader:
   ranking: the autotrader follows scan order, the Insights hero follows rank.
 
 
+## Trade families (APEX Pro)
+
+`buildProDecision` accepts `mode` = `touch_no_touch`, `auto`, `touch`,
+`no_touch`, `risefall` or `multiplier`. `touch_no_touch` is the autotrader
+default and adds both Touch and No Touch candidates only. `auto` ranks every
+eligible family; the explicit family modes add only that family. Unknown modes
+fall back to `touch_no_touch`.
+
+- Rise/Fall uses `riseFallExpiry`: 5 ticks when the venue lists tick contracts,
+  otherwise the shortest intraday window, then a day. The proposal is `CALL` or
+  `PUT` with `duration` / `duration_unit`.
+- Multipliers are excluded for `R_*` and `1HZ*` symbols by
+  `isVolatilitySymbol`. `buildMultiplierCandidate` sets the venue multiplier,
+  a stop/target distance from ATR, and a risk/reward of at least 1.8.
+  `multiplierLimitFromPrices` converts those distances into account-currency
+  limit-order amounts before the proposal.
+- `DerivBroker._buildProposal` dispatches on `kind`: `touch`, `risefall` or
+  `multiplier`. Proposals carry `kind` through buy and settlement, so the
+  positions list can show the family and close an open multiplier.
+- Multipliers have no binary EV; Pro gates them on confidence, structure and
+  risk/reward rather than the binary `ev` floor. Do not coerce `null` EV to
+  zero in a comparison or every multiplier row will be skipped.
+
+## Smart SMC (`smc.js`)
+
+`analyzeSmartSMC(candles, { pip, pa })` is a deterministic overlay on the same
+price-action swings used by PULSE. It emits:
+
+- `structure` / `event` / `bos` / `choch` from confirmed swing breaks.
+- `orderBlocks` (fresh, tested or broken demand/supply zones).
+- `fvgs` (open or mitigated fair-value gaps).
+- `liquidity` pools and the nearest buy-side / sell-side level.
+- `location` (discount / equilibrium / premium inside the dealing range).
+- `plan` (`touch`, `no_touch` or `wait`) with an invalidation price.
+
+A bullish plan requires discount or equilibrium; a bearish plan requires
+premium or equilibrium. The read is surfaced in the AI analysis tab and as an
+optional **Smart SMC** chart overlay (order-block rectangles, open FVGs and
+liquidity tags).
+
 ## Touch execution rules (APEX Pro)
 
 - Duration units are the ones Deriv actually lists for Touch / No Touch:
   `t` (5–10 ticks), `m`, `h` and `d`. Seconds are not a valid expiry. The
   proposal builder converts a stale `s` request to whole minutes and clamps
   ticks to 5–10; the planner never emits seconds.
-- `touchRulesFromContracts(contracts_for, { tickSeconds })` keeps the tick,
+- `tradeRulesFromContracts(contracts_for, { tickSeconds })` keeps the tick,
   intraday and daily windows separate. A market that lists only daily Touch
   contracts (for example the OTC indices) must plan in days; a synthetic with
   tick/intraday/daily rows plans in minutes and can fall back to a longer

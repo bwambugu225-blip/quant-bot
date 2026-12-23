@@ -6,7 +6,7 @@
 
 import { DerivClient, pickAccount, isDemoAccount } from '../../lib/derivClient.js';
 import { beginOAuth, ensureAccessToken, readOAuthSession, clearOAuthSession } from '../../lib/oauth.js';
-import { buildTouchProposal } from '../../lib/contracts.js';
+import { buildTouchProposal, buildRiseFallProposal, buildMultiplierProposal } from '../../lib/contracts.js';
 
 const TOKEN_KEY = 'deriv_token';
 const PROPOSAL_TIMEOUT = 10000;
@@ -269,6 +269,8 @@ export class DerivBroker {
     this._proposalAttempts = 0;
     this._lastOrder = {
       ...raw,
+      kind: 'touch',
+      tradeType: 'touch',
       side,
       barrier: Number(barrier),
       symbol,
@@ -300,19 +302,130 @@ export class DerivBroker {
     return this._lastOrder;
   }
 
-  _sendProposal() {
-    const order = this._lastOrder;
-    if (!order) return false;
-    const raw = buildTouchProposal({
+  placeRiseFall({
+    side, stake, duration, unit = 't', symbol,
+    source = 'manual', signal = null, prob = null, minEdge = null, onResult = null,
+  }) {
+    if (!this.state.auth) throw new Error('Connect a Deriv account first');
+    if (this._sending) throw new Error('A proposal is already in flight');
+    const currency = this.state.currency || 'USD';
+    const raw = buildRiseFallProposal({ side, stake, duration, unit, symbol, currency });
+    this._orderResult = typeof onResult === 'function' ? onResult : null;
+    this._proposalAttempts = 0;
+    this._lastOrder = {
+      ...raw,
+      kind: 'risefall',
+      tradeType: 'risefall',
+      side,
+      direction: side,
+      symbol,
+      duration: raw.duration,
+      unit: raw.duration_unit,
+      source,
+      signal,
+      prob,
+      minEdge,
+      placedAt: Date.now(),
+    };
+    this._sending = true;
+    this._set({ status: 'trading', lastOrder: this._lastOrder, error: '' });
+    this._log(`Proposal ${raw.contract_type} ${raw.amount.toFixed(2)} ${currency} ${symbol} ${raw.duration}${raw.duration_unit}`, 't');
+    if (!this._sendProposal()) {
+      this._sending = false;
+      this._set({ status: 'connected', error: 'Trading socket is not open' });
+      this._finishOrder({ ok: false, error: 'Trading socket is not open', order: this._lastOrder });
+      throw new Error('Trading socket is not open');
+    }
+    return this._lastOrder;
+  }
+
+  placeMultiplier({
+    side, stake, multiplier, stopLoss = null, takeProfit = null, symbol,
+    source = 'manual', signal = null, prob = null, onResult = null,
+  }) {
+    if (!this.state.auth) throw new Error('Connect a Deriv account first');
+    if (this._sending) throw new Error('A proposal is already in flight');
+    const currency = this.state.currency || 'USD';
+    const raw = buildMultiplierProposal({ side, stake, multiplier, symbol, currency, stopLoss, takeProfit });
+    this._orderResult = typeof onResult === 'function' ? onResult : null;
+    this._proposalAttempts = 0;
+    this._lastOrder = {
+      ...raw,
+      kind: 'multiplier',
+      tradeType: 'multiplier',
+      side,
+      direction: side,
+      symbol,
+      multiplier: Number(raw.multiplier),
+      stopLoss: raw.limit_order?.stop_loss ?? null,
+      takeProfit: raw.limit_order?.take_profit ?? null,
+      source,
+      signal,
+      prob,
+      placedAt: Date.now(),
+    };
+    this._sending = true;
+    this._set({ status: 'trading', lastOrder: this._lastOrder, error: '' });
+    this._log(`Proposal ${raw.contract_type} ${raw.amount.toFixed(2)} ${currency} ${symbol} x${raw.multiplier}`, 't');
+    if (!this._sendProposal()) {
+      this._sending = false;
+      this._set({ status: 'connected', error: 'Trading socket is not open' });
+      this._finishOrder({ ok: false, error: 'Trading socket is not open', order: this._lastOrder });
+      throw new Error('Trading socket is not open');
+    }
+    return this._lastOrder;
+  }
+
+  closePosition(contractId) {
+    if (!this.state.auth) throw new Error('Connect a Deriv account first');
+    const position = this.positions.find(p => String(p.id) === String(contractId));
+    if (!position || position.kind !== 'multiplier' || position.status !== 'open') {
+      throw new Error('Only an open multiplier position can be closed');
+    }
+    if (!this.client.send({ sell: position.id, price: 0 })) throw new Error('Trading socket is not open');
+    this._log(`Close requested for #${position.id} ${position.symbol}`, 'i');
+    return true;
+  }
+
+  _buildProposal(order) {
+    const currency = this.state.currency || 'USD';
+    if (order.kind === 'risefall') {
+      return buildRiseFallProposal({
+        side: order.direction,
+        stake: order.amount,
+        duration: order.duration,
+        unit: order.unit,
+        symbol: order.symbol,
+        currency,
+      });
+    }
+    if (order.kind === 'multiplier') {
+      return buildMultiplierProposal({
+        side: order.direction,
+        stake: order.amount,
+        multiplier: order.multiplier,
+        symbol: order.symbol,
+        currency,
+        stopLoss: order.stopLoss,
+        takeProfit: order.takeProfit,
+      });
+    }
+    return buildTouchProposal({
       side: order.side,
       barrier: order.barrier,
       stake: order.amount,
       duration: order.duration,
       unit: order.unit,
       symbol: order.symbol,
-      currency: this.state.currency || 'USD',
+      currency,
     });
-    this._lastOrder = { ...order, ...raw, duration: raw.duration, unit: raw.duration_unit };
+  }
+
+  _sendProposal() {
+    const order = this._lastOrder;
+    if (!order) return false;
+    const raw = this._buildProposal(order);
+    this._lastOrder = { ...order, ...raw, duration: raw.duration ?? order.duration, unit: raw.duration_unit ?? order.unit };
     const sent = this.client.send({ proposal: 1, ...raw });
     if (!sent) return false;
     this._clearProposalTimer();
@@ -336,7 +449,7 @@ export class DerivBroker {
 
   _retryProposal(msg) {
     const order = this._lastOrder;
-    if (!order || this._proposalAttempts >= 3) return false;
+    if (!order || (order.kind && order.kind !== 'touch') || this._proposalAttempts >= 3) return false;
     const text = msg.error?.message || msg.error?.code || '';
     const field = msg.error?.details?.field || '';
     const barrierIssue = field === 'barrier' || /barrier|offers no return/i.test(text);
@@ -475,6 +588,8 @@ export class DerivBroker {
     const order = this._lastOrder || {};
     const position = {
       id: b.contract_id,
+      kind: order.kind || 'touch',
+      tradeType: order.tradeType || order.kind || 'touch',
       contractType: b.contract_type || order.contract_type || 'ONETOUCH',
       symbol: order.symbol || b.underlying_symbol || '',
       side: order.side || '',
@@ -483,6 +598,9 @@ export class DerivBroker {
       payout: Number(order.payout) || null,
       duration: order.duration ?? null,
       unit: order.unit ?? null,
+      multiplier: order.multiplier ?? null,
+      stopLoss: order.stopLoss ?? null,
+      takeProfit: order.takeProfit ?? null,
       source: order.source || 'manual',
       signal: order.signal || null,
       status: 'open',
