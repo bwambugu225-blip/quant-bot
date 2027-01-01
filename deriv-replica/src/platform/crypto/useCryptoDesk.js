@@ -2,6 +2,7 @@ import React from 'react';
 import { CRYPTO_ASSETS, cryptoAsset } from './assets.js';
 import { fetchDealer, fetchTickers, mapLimit, scanMarketData } from './provider.js';
 import { computeCryptoModel, logReturns, marketBreadth } from './model.js';
+import { buildSniperPlan, replaySniper } from './sniper.js';
 
 function buildModelSet(bundles) {
   const btcBundle = bundles.btc;
@@ -32,8 +33,15 @@ function buildModelSet(bundles) {
     });
   }
   const breadth = marketBreadth(Object.values(models));
-  for (const model of Object.values(models)) model.breadth = breadth;
-  return { models, btc: btcModel, breadth };
+  const snipers = [];
+  for (const model of Object.values(models)) {
+    model.breadth = breadth;
+    const plan = buildSniperPlan(model);
+    model.sniper = plan;
+    if (plan?.qualifies) snipers.push(plan);
+  }
+  snipers.sort((a, b) => b.score - a.score || b.rr - a.rr);
+  return { models, btc: btcModel, breadth, snipers };
 }
 
 export function useCryptoDesk() {
@@ -47,6 +55,11 @@ export function useCryptoDesk() {
   const [deepScanning, setDeepScanning] = React.useState(false);
   const [lastUpdate, setLastUpdate] = React.useState(0);
   const [auto, setAuto] = React.useState(true);
+  const [alerts, setAlerts] = React.useState([]);
+  const [notificationsEnabled, setNotificationsEnabled] = React.useState(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted',
+  );
+  const seenAlertsRef = React.useRef(new Set());
   const abortRef = React.useRef(null);
   const mountedRef = React.useRef(true);
   const deepRunRef = React.useRef(0);
@@ -164,14 +177,67 @@ export function useCryptoDesk() {
     };
   }, [auto, refresh, refreshPrices, runDeepScan]);
 
-  const { models, btc, breadth } = React.useMemo(() => buildModelSet(bundles), [bundles]);
+  const { models, btc, breadth, snipers } = React.useMemo(() => buildModelSet(bundles), [bundles]);
   const selected = React.useMemo(() => cryptoAsset(selectedId), [selectedId]);
   const selectedModel = models[selected.id] || null;
+  const selectedBundle = bundles[selected.id] || null;
+  const selectedSniper = selectedModel?.sniper || null;
   const ranked = React.useMemo(() => (
     Object.values(models)
       .filter(model => model.ready)
       .sort((a, b) => (b.confidence + Math.abs(b.score) * 0.35) - (a.confidence + Math.abs(a.score) * 0.35))
   ), [models]);
+  const signalHistory = React.useMemo(() => {
+    if (!selectedBundle?.candles?.length) return null;
+    return replaySniper(selectedBundle.candles, { asset: selected, horizon: 24, step: 2, minScore: 64, lookback: 200 });
+  }, [selectedBundle?.candles, selected]);
+
+  React.useEffect(() => {
+    const fresh = [];
+    for (const plan of snipers) {
+      if (plan.status === 'INVALID' || plan.status === 'LATE') continue;
+      const levelKey = Number(plan.level?.price ?? plan.entry).toPrecision(6);
+      const alertId = `${plan.id}:${plan.direction}:${plan.mode}:${levelKey}:${plan.status === 'LIVE' ? 'LIVE' : 'ARMED'}`;
+      if (seenAlertsRef.current.has(alertId)) continue;
+      seenAlertsRef.current.add(alertId);
+      fresh.push({ ...plan, alertId, at: Date.now(), read: false });
+    }
+    if (!fresh.length) return;
+    const batch = fresh.slice(0, 6);
+    setAlerts(current => [...batch, ...current].slice(0, 40));
+    if (notificationsEnabled && typeof Notification !== 'undefined') {
+      for (const alert of batch.slice(0, 3)) {
+        try {
+          new Notification(`SNIPER ${alert.sym} ${alert.direction.toUpperCase()}`, {
+            body: `Entry ${alert.entry} · stop ${alert.stop} · target ${alert.target} · score ${alert.score}`,
+            tag: alert.alertId,
+          });
+        } catch {
+          /* notifications can be blocked inside an iframe */
+        }
+      }
+    }
+  }, [snipers, notificationsEnabled]);
+
+  const enableNotifications = React.useCallback(async () => {
+    if (typeof Notification === 'undefined') return false;
+    try {
+      const permission = await Notification.requestPermission();
+      const granted = permission === 'granted';
+      setNotificationsEnabled(granted);
+      return granted;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const markAlertsRead = React.useCallback(() => {
+    setAlerts(current => current.map(alert => ({ ...alert, read: true })));
+  }, []);
+
+  const clearAlerts = React.useCallback(() => {
+    setAlerts([]);
+  }, []);
 
   const select = React.useCallback(id => {
     setSelectedId(cryptoAsset(id).id);
@@ -184,6 +250,9 @@ export function useCryptoDesk() {
     ranked,
     selected,
     selectedModel,
+    selectedSniper,
+    signalHistory,
+    snipers,
     select,
     btc,
     breadth,
@@ -195,6 +264,12 @@ export function useCryptoDesk() {
     lastUpdate,
     auto,
     setAuto,
+    alerts,
+    notificationsEnabled,
+    notificationsSupported: typeof Notification !== 'undefined',
+    enableNotifications,
+    markAlertsRead,
+    clearAlerts,
     refresh,
     refreshPrices,
     deepScan: () => runDeepScan(abortRef.current?.signal),

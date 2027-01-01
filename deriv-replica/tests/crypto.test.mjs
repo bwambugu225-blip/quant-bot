@@ -10,6 +10,7 @@ import {
   volumeProfile,
 } from '../src/platform/crypto/model.js';
 import { upstreamUrl } from '../server/cryptoRoute.js';
+import { buildSniperPlan, replaySniper, sniperStats, SNIPER_MIN_SCORE } from '../src/platform/crypto/sniper.js';
 import {
   parseCandles,
   parseCoinbaseCandles,
@@ -332,4 +333,107 @@ test('statistical helpers stay bounded and stable', () => {
   assert.equal(percentileRank(0, [1, 2, 3]), 0);
   assert.equal(zscore(5, [5, 5, 5]), 0);
   assert.ok(zscore(10, [1, 2, 3, 4, 5]) > 1);
+});
+
+
+test('a squeeze setup produces a future strike with trigger, stop and targets', () => {
+  const candles = bars({ count: 220, drift: 0.3, vol: 1.1 });
+  const model = computeCryptoModel({
+    asset: CRYPTO_ASSETS[1],
+    ticker: { price: candles.at(-1).c, change24h: 4 },
+    candles,
+    dealer: dealerFixture({ crowded: 'short' }),
+    btc,
+  });
+  assert.equal(model.scenario.id, 'short-squeeze');
+  const plan = buildSniperPlan(model, { now: 1700000000000 });
+  assert.ok(plan);
+  assert.equal(plan.direction, 'long');
+  assert.equal(plan.mode, 'breakout');
+  assert.ok(plan.entry > plan.price, 'long breakout strike must sit above spot');
+  assert.ok(plan.stop < plan.entry);
+  assert.ok(plan.targets[0] > plan.entry);
+  assert.ok(plan.targets[1] > plan.targets[0]);
+  assert.ok(plan.rr >= 1.6);
+  assert.ok(plan.entryZone[0] < plan.entry && plan.entryZone[1] > plan.entry);
+  assert.match(plan.trigger, /close above/i);
+  assert.ok(plan.score >= 0 && plan.score <= 100);
+  assert.ok(plan.pTarget >= 18 && plan.pTarget <= 92);
+  assert.ok(plan.reasons.length >= 4);
+  assert.equal(plan.expiresAt, 1700000000000 + plan.horizonHours * 3600000);
+});
+
+test('a long-squeeze setup strikes below spot for a breakdown', () => {
+  const candles = bars({ count: 220, drift: -0.3, vol: 1.1 });
+  const model = computeCryptoModel({
+    asset: CRYPTO_ASSETS[0],
+    ticker: { price: candles.at(-1).c, change24h: -4 },
+    candles,
+    dealer: dealerFixture({ crowded: 'long' }),
+    btc,
+  });
+  assert.equal(model.scenario.id, 'long-squeeze');
+  const plan = buildSniperPlan(model);
+  assert.ok(plan);
+  assert.equal(plan.direction, 'short');
+  assert.equal(plan.mode, 'breakdown');
+  assert.ok(plan.entry < plan.price, 'short breakdown strike must sit below spot');
+  assert.ok(plan.stop > plan.entry);
+  assert.ok(plan.targets[0] < plan.entry);
+});
+
+test('a flat model cannot qualify a sniper even if it returns a watch plan', () => {
+  const candles = bars({ count: 220, drift: 0, vol: 0.3, decay: 0.2 });
+  const model = computeCryptoModel({
+    asset: CRYPTO_ASSETS[4],
+    ticker: { price: candles.at(-1).c, change24h: 0 },
+    candles,
+    dealer: dealerFixture({ crowded: 'neutral' }),
+    btc,
+  });
+  const plan = buildSniperPlan(model);
+  if (plan) {
+    assert.equal(plan.qualifies, false);
+    assert.ok(plan.score < SNIPER_MIN_SCORE || plan.rr < 1.6);
+  }
+});
+
+test('replay marks past signals and summarises their moves', () => {
+  const candles = bars({ count: 240, drift: 0.3, vol: 1.2, seed: 11 });
+  const history = replaySniper(candles, { lookback: 80, step: 5, horizon: 12, minScore: 0 });
+  assert.equal(history.version, 'sniper-1');
+  assert.ok(history.points.length > 0 && history.points.length <= 96);
+  assert.ok(history.startIndex >= 0);
+  assert.ok(history.signals.length > 0);
+  for (const signal of history.signals) {
+    assert.ok(Number.isFinite(signal.entry));
+    assert.ok(Number.isFinite(signal.stop));
+    assert.ok(Number.isFinite(signal.target));
+    assert.ok(['long', 'short'].includes(signal.direction));
+    assert.ok(['win', 'loss', 'open', 'missed'].includes(signal.outcome));
+    assert.ok(Number.isFinite(signal.movePct));
+    assert.ok(Number.isFinite(signal.rMultiple));
+  }
+  assert.equal(history.stats.count, history.signals.length);
+  assert.equal(
+    history.stats.wins + history.stats.losses + history.stats.open + history.stats.missed,
+    history.stats.count,
+  );
+});
+
+test('sniper statistics separate resolved wins from missed entries', () => {
+  const stats = sniperStats([
+    { outcome: 'win', rMultiple: 2, movePct: 2 },
+    { outcome: 'win', rMultiple: 1.5, movePct: 1.5 },
+    { outcome: 'loss', rMultiple: -1, movePct: -1 },
+    { outcome: 'open', rMultiple: 0.4, movePct: 0.4 },
+    { outcome: 'missed', rMultiple: 0, movePct: 0 },
+  ]);
+  assert.equal(stats.count, 5);
+  assert.equal(stats.wins, 2);
+  assert.equal(stats.losses, 1);
+  assert.equal(stats.missed, 1);
+  assert.equal(stats.winRate, (2 / 3) * 100);
+  assert.equal(stats.profitFactor, 3.5);
+  assert.ok(stats.avgR > 0);
 });

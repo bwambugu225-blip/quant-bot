@@ -1,6 +1,7 @@
 import React from 'react';
 import { fmtCompact, fmtPct, fmtPrice, pctClass } from '../format.js';
 import { useCryptoDesk } from './useCryptoDesk.js';
+import { AlertsPanel, SniperCard, SniperTrack } from './SniperDesk.jsx';
 import './crypto.css';
 
 const LEVEL_LABEL = {
@@ -361,6 +362,10 @@ function ModelTrace({ model }) {
 }
 
 function MatrixRow({ asset, model, rank, selected, onSelect }) {
+  const sniper = model?.sniper?.qualifies ? model.sniper : null;
+  const dataTitle = sniper
+    ? `Sniper ${sniper.direction} · score ${sniper.score} · strike ${money(sniper.entry)} · dealer ${model?.dataQuality?.dealer === 'live' ? 'live' : 'proxy'}`
+    : model?.dataQuality?.dealer === 'live' ? 'Dealer feed live' : 'Price proxy';
   return (
     <button
       type="button"
@@ -374,7 +379,7 @@ function MatrixRow({ asset, model, rank, selected, onSelect }) {
       <span className={`oracle-row__bias bias--${model?.bias || 'neutral'}`}>{model?.ready ? biasLabel(model.bias) : 'SYNC'}</span>
       <span className="oracle-row__score">{model?.ready ? model.score.toFixed(0) : '—'}</span>
       <span className="oracle-row__conf">{model?.ready ? `${model.confidence}%` : '—'}</span>
-      <span className={`oracle-row__data ${model?.dataQuality?.dealer === 'live' ? 'is-live' : ''}`} title={model?.dataQuality?.dealer === 'live' ? 'Dealer feed live' : 'Price proxy'} />
+      <span className={`oracle-row__data ${model?.dataQuality?.dealer === 'live' ? 'is-live' : ''} ${sniper ? 'is-sniper' : ''}`} title={dataTitle} />
     </button>
   );
 }
@@ -476,6 +481,8 @@ export default function CryptoDesk({ onOpenCharts }) {
   const desk = useCryptoDesk();
   const [query, setQuery] = React.useState('');
   const [sort, setSort] = React.useState('rank');
+  const [alertsOpen, setAlertsOpen] = React.useState(false);
+  const unreadAlerts = desk.alerts.filter(alert => !alert.read).length;
 
   const rows = React.useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -523,6 +530,26 @@ export default function CryptoDesk({ onOpenCharts }) {
         </div>
 
         <div className="crypto-top__actions">
+          <button
+            type="button"
+            className={`oracle-bell ${unreadAlerts ? 'has-unread' : ''}`}
+            onClick={() => { setAlertsOpen(open => !open); desk.markAlertsRead(); }}
+            aria-label="Sniper alerts"
+          >
+            ALERTS
+            {unreadAlerts ? <span>{unreadAlerts}</span> : null}
+          </button>
+          {alertsOpen ? (
+            <AlertsPanel
+              alerts={desk.alerts}
+              notificationsEnabled={desk.notificationsEnabled}
+              notificationsSupported={desk.notificationsSupported}
+              onEnableNotifications={desk.enableNotifications}
+              onSelect={desk.select}
+              onClear={desk.clearAlerts}
+              onClose={() => setAlertsOpen(false)}
+            />
+          ) : null}
           <label className="crypto-auto">
             <input type="checkbox" checked={desk.auto} onChange={event => desk.setAuto(event.target.checked)} />
             AUTO
@@ -616,6 +643,14 @@ export default function CryptoDesk({ onOpenCharts }) {
                 </section>
               ) : (
                 <>
+                  <SniperCard
+                    plan={desk.selectedSniper}
+                    model={model}
+                    notificationsEnabled={desk.notificationsEnabled}
+                    notificationsSupported={desk.notificationsSupported}
+                    onEnableNotifications={desk.enableNotifications}
+                  />
+
                   <div className="oracle-grid oracle-grid--four">
                     <DealerCard dealer={model.dealer} />
                     <VolatilityCard volatility={model.volatility} />
@@ -639,6 +674,8 @@ export default function CryptoDesk({ onOpenCharts }) {
                       <ScenarioCard model={model} />
                     </div>
                   </div>
+
+                  <SniperTrack history={desk.signalHistory} plan={desk.selectedSniper} />
 
                   <ModelTrace model={model} />
                 </>
