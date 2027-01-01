@@ -8,7 +8,6 @@ import {
   directionFor,
 } from '../src/platform/pro/decision.js';
 import { ProAutotrader } from '../src/platform/pro/autotrader.js';
-import { DerivBroker } from '../src/platform/broker/derivBroker.js';
 import { rankScans, scanMarkets, scanUniverse } from '../src/platform/pro/scanner.js';
 
 function candles(n = 240, drift = 0.12) {
@@ -293,37 +292,6 @@ test('Pro scanner skips markets without Touch and quotes before qualifying', asy
     assert.ok(result.rows[0].quote);
     assert.ok(result.rows[0].decision.ev <= 0.5);
   }
-});
-
-test('Deriv broker retries a blackout expiry and a rejected barrier', () => {
-  const broker = Object.create(DerivBroker.prototype);
-  broker._proposalAttempts = 0;
-  broker._sending = true;
-  broker._set = () => {};
-  broker._log = () => {};
-  broker._sendProposal = () => true;
-
-  broker._lastOrder = {
-    duration: 7, unit: 'd', duration_unit: 'd', seconds: 604800,
-    barrier: 1.05, barrierPct: 1, spot: 1.04, direction: 'above', barrierDecimals: 5,
-    alternatives: [
-      { duration: 7, unit: 'd', seconds: 604800 },
-      { duration: 14, unit: 'd', seconds: 1209600 },
-    ],
-  };
-  assert.equal(broker._retryProposal({ error: { message: 'Contract may not expire on a weekend', details: { field: 'duration' } } }), true);
-  assert.equal(broker._lastOrder.duration, 14);
-  assert.equal(broker._lastOrder.unit, 'd');
-
-  broker._proposalAttempts = 0;
-  broker._lastOrder = {
-    duration: 2, unit: 'd', duration_unit: 'd', seconds: 172800,
-    barrier: 1.05, barrierPct: 1, spot: 1.04, direction: 'above', barrierDecimals: 5,
-    alternatives: [],
-  };
-  assert.equal(broker._retryProposal({ error: { message: 'Barrier is too close', details: { field: 'barrier' } } }), true);
-  assert.ok(broker._lastOrder.barrier > 1.05);
-  assert.ok(broker._lastOrder.barrierPct > 1);
 });
 
 test('Pro scanner ranking prefers confidence then EV', () => {

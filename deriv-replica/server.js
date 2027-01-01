@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { handleQuantRequest } from './server/quantRoute.js';
+import { handleCryptoDealerRequest } from './server/cryptoRoute.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -13,6 +14,7 @@ async function createApp() {
   const app = express();
 
   app.post('/api/quant', express.json({ limit: '512kb' }), handleQuantRequest);
+  app.get('/api/crypto/dealer', handleCryptoDealerRequest);
 
   if (isProd) {
     const dist = path.join(__dirname, 'dist');

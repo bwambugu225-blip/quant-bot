@@ -27,6 +27,20 @@ no AI chat, no watchlist, no strategy builder and no backtester in the UI.
 PULSE is a statistical filter, not a forecast. Nothing in the app guarantees a
 tick; the footer says so and the copy should keep saying so.
 
+## Two modes
+
+The app boots into one of two workspaces, persisted in `apex_mode_v1`:
+
+- `charts` — `src/platform/ChartWorkspace.jsx`, the APEX multi-timeframe
+  charting desk on the Deriv public feed.
+- `crypto` — `src/platform/crypto/CryptoDesk.jsx`, **Crypto Oracle**, a
+  read-only dealer-flow model desk for the 30 crypto majors.
+
+The Deriv broker integration has been removed: `src/platform/broker/`,
+`BrokerModal.jsx` and `tests/broker.test.mjs` are gone. The `pro/*` modules and
+the legacy terminal remain for their tests but are not mounted by either mode;
+no UI path places an order. Crypto Oracle is analysis only.
+
 ## deriv-replica
 
 ```bash
@@ -79,12 +93,21 @@ src/
     pro/multiplier.js   Multiplier candidate builder (non-vol markets only)
     pro/scanner.js      all-market scan and venue quote gate
     pro/autotrader.js   guarded three-family controller
+    crypto/assets.js     the 30 majors with OKX spot/swap and Coinbase fallbacks
+    crypto/provider.js   public REST feed, parsers, caches and Coinbase fallback
+    crypto/model.js      ORACLE maths: trend, momentum, vol, dealer, levels, reversal
+    crypto/useCryptoDesk.js React wiring, scan cadence and dealer sweep
+    crypto/CryptoDesk.jsx  the read-only crypto desk
+    crypto/crypto.css    the crypto-only neon theme
 ```
 
 Legacy modules (`aiEngine`, `aiContext`, `aiTrader`, `localAi`, `marketWatch`,
 `pendingOrders`, `studies`, `indicatorRegistry`, `chartView`, `volume`,
-`useProposal`) are retained with their tests but are not mounted by the PULSE
-UI. `terminal.js` still exposes Multipliers and pending entries for those tests.
+`useProposal`) are retained with their tests but are not mounted by either
+workspace. The broker UI (`BrokerModal`, `ProModal`, `PineModal`,
+`QuantWidget`) and the hooks that wired them to the broker are removed.
+`terminal.js` still exposes Multipliers and pending entries for the legacy
+tests; `pro/*`, `pine/*` and `quant/*` keep their pure logic and tests only.
 
 ## Markets
 
@@ -310,10 +333,67 @@ branches get Previews. `node_modules/`, `dist/` and `public_out/` are ignored.
 Node is pinned in `.nvmrc` and `deriv-replica/package.json` (`engines.node`);
 do not remove those pins.
 
+## Crypto Oracle (`src/platform/crypto/`)
+
+Crypto Oracle is a second workspace, not a chart. It reads the 30 majors and
+answers where the market is likely to react, whether the current move is more
+likely to continue or mean-revert, and which dealer flow is trapped.
+
+- `assets.js` carries the 30 majors: `BTC ETH BNB SOL XRP ADA DOGE TRX AVAX
+  LINK DOT POL LTC BCH XLM ATOM UNI ICP FIL APT ARB OP SUI NEAR INJ TIA SEI
+  PEPE SHIB AAVE`. Each row has an OKX spot pair, an OKX perpetual, a Coinbase
+  product and a sector/colour.
+- `provider.js` reads OKX public REST with no key: `/market/tickers`,
+  `/market/candles?bar=1H&limit=200`, `/public/funding-rate`,
+  `/public/funding-rate-history`, and the Rubik open-interest,
+  long/short-account-ratio and taker-volume statistics. Coinbase Exchange is a
+  price-only fallback for tickers and candles. Parsers are exported for tests.
+- The Rubik statistics do not send CORS headers, so the browser cannot read
+  them directly. `server/cryptoRoute.js` exposes a strict allow-list at
+  `/api/crypto/dealer?kind=...&ccy=...&swap=...`; `server.js` mounts it in dev
+  and `api/crypto/dealer.js` is the Vercel function. Funding and the
+  open-interest snapshot are read directly. The proxy validates `ccy` and
+  `swap` so it cannot be used as an open relay.
+- `model.js` is deterministic. Trend uses EMA 9/21 geometry and EMA 21 slope
+  normalised by ATR. Momentum uses RSI 14 and the MACD histogram / ATR.
+  Structure uses the 60-bar range position and confirmed swing breaks.
+  Volatility uses ATR 14 percentile over the tape and annualised realised
+  volatility. Dealer flow uses funding z-score, open-interest change with the
+  24H price change, long/short crowding and taker buy/sell share.
+- `buildLevels` merges volume-profile POC/value-area edges, swing highs and
+  lows, EMA 21/50/200, round numbers and estimated leverage clusters. The
+  output is a reaction map, not a chart.
+- The reversal radar is a logistic score over VWAP stretch, RSI exhaustion,
+  funding extremes, price/open-interest divergence, rejection wicks and
+  volatility compression. It returns a probability, a direction and the
+  drivers.
+- `buildScenario` chooses long squeeze, short squeeze, compression breakout,
+  trend continuation, range fade or wait, with an invalidation price and
+  targets from the level map.
+- The overall score is `0.28 trend + 0.18 momentum + 0.16 structure + 0.30
+  dealer + 0.08 reversal`. Confidence blends conviction, component agreement
+  and data quality; grades are A+/A/B/C/D. Bias is long above +12, short below
+  -12, otherwise wait.
+- `useCryptoDesk` scans the universe with concurrency 3, computes the BTC model
+  first for cross-asset beta, then runs a dealer sweep with concurrency 2. Auto
+  refresh polls prices every 20s, candles every 5 minutes and the dealer feed
+  every 3 minutes. `SYNC` runs a full pass; `DEEP SCAN` re-runs the dealer
+  sweep.
+- `CryptoDesk.jsx` renders the matrix, the hero verdict, dealer flow,
+  volatility, trend/momentum, cross-asset, the effect map, the reversal radar,
+  the scenario, the method trace and the top-effect side list. `crypto.css` is
+  a crypto-only deep-space theme; it does not follow the chart light/dark
+  setting.
+- `tests/crypto.test.mjs` covers the catalogue, every parser, the warming
+  guard, long/short squeezes, compression, the price-proxy fallback, partial
+  dealer data, the volume profile, ranking and breadth, and the statistical
+  helpers.
+
 ## APEX Pro all-market scanner
 
 `src/platform/pro/scanner.js` is the all-market scan layer used by the Pro
-autotrader:
+autotrader. The broker layer it used to call has been removed; the module and
+its tests remain as legacy reference and are not mounted:
 
 - `scanUniverse(symbols)` filters to open, non-suspended, unique markets and
   orders synthetic `R_*` markets first, then forex, indices, crypto,
@@ -353,9 +433,9 @@ fall back to `touch_no_touch`.
   a stop/target distance from ATR, and a risk/reward of at least 1.8.
   `multiplierLimitFromPrices` converts those distances into account-currency
   limit-order amounts before the proposal.
-- `DerivBroker._buildProposal` dispatches on `kind`: `touch`, `risefall` or
-  `multiplier`. Proposals carry `kind` through buy and settlement, so the
-  positions list can show the family and close an open multiplier.
+- The former `DerivBroker` proposal dispatcher has been removed with the broker
+  layer. The proposal builders in `src/lib/contracts.js` still describe the
+  three families for the legacy tests, but no live path sends them.
 - Multipliers have no binary EV; Pro gates them on confidence, structure and
   risk/reward rather than the binary `ev` floor. Do not coerce `null` EV to
   zero in a comparison or every multiplier row will be skipped.
@@ -396,12 +476,9 @@ liquidity tags).
   chosen ticket through the public socket before marking a row as a trade.
   The quoted payout replaces the modelled payout in `decision.ev`; a row that
   fails the quote or the post-quote EV gate is a stand-aside.
-- `DerivBroker.placeTouch` carries the spot, direction, barrier percentage and
-  the alternative expiry ladder into the order. If Deriv rejects the proposal
-  for a duration/expiry blackout it retries the next longer valid expiry; if it
-  rejects the barrier or says the contract offers no return, it widens the
-  barrier and retries within the same bounded attempt budget. Every terminal
-  path calls the order callback so the autotrader can remove a trade that never
-  reached the venue.
+- The former `DerivBroker.placeTouch` retry loop has been removed with the
+  broker layer. Touch planning rules in `src/lib/touch.js` are still covered by
+  `tests/touch.test.mjs`, but Crypto Oracle and the mounted charts workspace do
+  not place contracts.
 - The minimum stake is 0.35 in the proposal builder, the manual ticket, the
   Pro ticket and the autotrader.

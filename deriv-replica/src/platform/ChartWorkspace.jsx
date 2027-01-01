@@ -13,41 +13,14 @@ import IndicatorModal from './components/IndicatorModal.jsx';
 import SymbolSearch from './components/SymbolSearch.jsx';
 import AiToolsModal from './components/AiToolsModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
-import BrokerModal from './components/BrokerModal.jsx';
-import PineModal from './components/PineModal.jsx';
-import ProModal from './components/ProModal.jsx';
 import Modal from './components/Modal.jsx';
 import Toast from './components/Toast.jsx';
-import QuantWidget from './components/QuantWidget.jsx';
-import { useBroker } from './broker/useBroker.js';
-import { usePineAutomation } from './pine/usePineAutomation.js';
-import { useProAutotrader } from './pro/useProAutotrader.js';
-import { useQuant } from './quant/useQuant.js';
 
-export default function ChartWorkspace() {
+export default function ChartWorkspace({ onOpenCrypto }) {
   const d = useMarketData();
-  const broker = useBroker();
-  const [proOpen, setProOpen] = React.useState(false);
-  const automation = usePineAutomation(broker.broker, {
-    candles: d.bars,
-    symbol: d.symbol,
-    symbolInfo: d.symbolInfo,
-    timeframeId: d.timeframeId,
-    decimals: d.decimals,
-    lastPrice: d.lastPrice,
-    analysis: d.analysis,
-  });
-  const pro = useProAutotrader(broker.broker, {
-    feed: d.feed,
-    symbols: d.symbols,
-    timeframeId: d.timeframeId,
-    enabled: proOpen,
-  });
   const [symbolsOpen, setSymbolsOpen] = React.useState(false);
   const [indicatorsOpen, setIndicatorsOpen] = React.useState(false);
   const [aiOpen, setAiOpen] = React.useState(false);
-  const [brokerOpen, setBrokerOpen] = React.useState(false);
-  const [pineOpen, setPineOpen] = React.useState(false);
   const [railOpen, setRailOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
@@ -58,37 +31,6 @@ export default function ChartWorkspace() {
   const [bottomOpen, setBottomOpen] = React.useState(() => (typeof window !== 'undefined' ? window.innerHeight > 820 && window.innerWidth > 900 : true));
   const [bottomTab, setBottomTab] = React.useState('mtf');
   const chartRef = React.useRef(null);
-
-  const openPanel = React.useCallback(panel => {
-    const closeAll = () => {
-      setIndicatorsOpen(false);
-      setSymbolsOpen(false);
-      setAiOpen(false);
-      setBrokerOpen(false);
-      setPineOpen(false);
-      setProOpen(false);
-      setRailOpen(false);
-      setSettingsOpen(false);
-    };
-    if (panel === 'none') { closeAll(); return; }
-    closeAll();
-    if (panel === 'indicators') setIndicatorsOpen(true);
-    else if (panel === 'symbols') setSymbolsOpen(true);
-    else if (panel === 'ai') setAiOpen(true);
-    else if (panel === 'broker') setBrokerOpen(true);
-    else if (panel === 'pine') setPineOpen(true);
-    else if (panel === 'pro') setProOpen(true);
-    else if (panel === 'analysis') setRailOpen(true);
-    else if (panel === 'settings') setSettingsOpen(true);
-  }, []);
-
-  const quant = useQuant({
-    d,
-    broker,
-    pro,
-    automation,
-    panels: { setBottomOpen, setBottomTab, openPanel },
-  });
 
   React.useEffect(() => {
     document.title = `${d.symbolInfo?.name || d.symbol} · APEX CHARTS`;
@@ -192,13 +134,8 @@ export default function ChartWorkspace() {
         indicatorCount={indicatorCount}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onOpenAi={() => setAiOpen(true)}
-        onOpenPro={() => setProOpen(true)}
-        proArmed={pro.armed}
         onOpenRail={() => setRailOpen(true)}
-        onOpenBroker={() => setBrokerOpen(true)}
-        onOpenPine={() => setPineOpen(true)}
-        brokerState={broker.state}
-        pineArmed={automation.armed}
+        onOpenCrypto={onOpenCrypto}
         onOpenSymbols={() => setSymbolsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onScreenshot={handleScreenshot}
@@ -333,38 +270,6 @@ export default function ChartWorkspace() {
         analysis={d.analysis}
         symbolInfo={d.symbolInfo}
       />
-      <BrokerModal
-        open={brokerOpen}
-        onClose={() => setBrokerOpen(false)}
-        broker={broker}
-        symbolInfo={d.symbolInfo}
-        contracts={d.contracts}
-        lastPrice={d.lastPrice}
-        decimals={d.decimals}
-        timeframeId={d.timeframeId}
-        analysis={d.analysis}
-      />
-      <PineModal
-        open={pineOpen}
-        onClose={() => setPineOpen(false)}
-        candles={d.bars}
-        symbolInfo={d.symbolInfo}
-        timeframeId={d.timeframeId}
-        decimals={d.decimals}
-        lastPrice={d.lastPrice}
-        analysis={d.analysis}
-        broker={broker}
-        automation={automation}
-      />
-      <ProModal
-        open={proOpen}
-        onClose={() => setProOpen(false)}
-        broker={broker}
-        symbolInfo={d.symbolInfo}
-        decimals={d.decimals}
-        pro={pro}
-        onSelectSymbol={handleSelectSymbol}
-      />
       <Modal open={railOpen} onClose={() => setRailOpen(false)} title="Market analysis" subtitle="Confluence, levels, patterns and multi-timeframe reads." size="md">
         <div className="rail-modal">
           <RightRail
@@ -397,7 +302,6 @@ export default function ChartWorkspace() {
         status={d.status}
         symbolInfo={d.symbolInfo}
       />
-      <QuantWidget quant={quant} broker={broker} symbolInfo={d.symbolInfo} />
       <Toast toast={d.toast} />
     </div>
   );

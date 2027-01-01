@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { analyze, multiTimeframe } from '../src/platform/analysis.js';
 import { analyzeSmartSMC } from '../src/lib/smc.js';
 import { tradeRulesFromContracts } from '../src/lib/touch.js';
-import { buildRiseFallProposal, buildMultiplierProposal } from '../src/lib/contracts.js';
+import { buildRiseFallProposal } from '../src/lib/contracts.js';
 import { buildProDecision } from '../src/platform/pro/decision.js';
 import { ProAutotrader } from '../src/platform/pro/autotrader.js';
-import { DerivBroker } from '../src/platform/broker/derivBroker.js';
 import { isVolatilitySymbol } from '../src/platform/pro/multiplier.js';
 
 const bar = (i, open, close, wick = 0.12) => ({
@@ -163,19 +162,4 @@ test('Pro autotrader defaults to Touch / No Touch only', () => {
   const result = autotrader.scan({ ...d, symbol: 'R_75', symbolInfo: { symbol: 'R_75' }, decimals: 2, timeframeId: '5m', contracts });
   assert.equal(result.ok, true);
   assert.ok(['touch', 'no_touch'].includes(calls[0].side));
-});
-
-test('Deriv broker builds the correct proposal for each family', () => {
-  const broker = Object.create(DerivBroker.prototype);
-  broker.state = { currency: 'USD' };
-  const rise = broker._buildProposal({ kind: 'risefall', direction: 'fall', amount: 1, duration: 15, unit: 'm', symbol: 'frxEURUSD' });
-  assert.equal(rise.contract_type, 'PUT');
-  assert.equal(rise.duration_unit, 'm');
-  const mult = broker._buildProposal({ kind: 'multiplier', direction: 'down', amount: 2, multiplier: 200, symbol: 'frxEURUSD', stopLoss: 1, takeProfit: 2 });
-  assert.equal(mult.contract_type, 'MULTDOWN');
-  assert.equal(mult.multiplier, '200');
-  assert.equal(mult.limit_order.stop_loss, 1);
-  const touch = broker._buildProposal({ kind: 'touch', side: 'touch', amount: 1, barrier: 1.1, duration: 5, unit: 't', symbol: 'R_75' });
-  assert.equal(touch.contract_type, 'ONETOUCH');
-  assert.equal(buildMultiplierProposal({ side: 'up', stake: 1, multiplier: 100, symbol: 'frxEURUSD' }).contract_type, 'MULTUP');
 });

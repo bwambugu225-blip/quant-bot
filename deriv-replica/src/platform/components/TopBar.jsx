@@ -24,13 +24,8 @@ export default function TopBar({
   indicatorCount,
   onOpenIndicators,
   onOpenAi,
-  onOpenPro,
-  proArmed,
   onOpenRail,
-  onOpenBroker,
-  onOpenPine,
-  brokerState,
-  pineArmed,
+  onOpenCrypto,
   onOpenSymbols,
   onOpenSettings,
   onScreenshot,
@@ -96,34 +91,13 @@ export default function TopBar({
           <Icon name="sparkles" size={16} />
           <span className="btn__label">AI</span>
         </button>
-        <button type="button" className={`btn btn--pro ${proArmed ? 'is-armed' : ''}`} onClick={onOpenPro} title="APEX Pro insights and autotrading">
+        <button type="button" className="btn btn--crypto" onClick={onOpenCrypto} title="Crypto Oracle — 30 majors, dealer-flow models">
           <Icon name="target" size={16} />
-          <span className="btn__label">Pro</span>
-          {proArmed ? <span className="pro-led" /> : null}
+          <span className="btn__label">Crypto</span>
         </button>
         <button type="button" className="btn btn--soft btn--rail" onClick={onOpenRail} title="Market analysis">
           <Icon name="chart" size={16} />
           <span className="btn__label">Analysis</span>
-        </button>
-        <button
-          type="button"
-          className={`btn btn--broker ${brokerState?.auth ? 'is-connected' : ''}`}
-          onClick={onOpenBroker}
-          title={brokerState?.auth ? `Broker: ${brokerState.accountId}` : 'Connect a Deriv broker account'}
-        >
-          <Icon name="zap" size={16} />
-          <span className="btn__label">{brokerState?.auth ? `${brokerState.accountType === 'real' ? 'REAL' : 'DEMO'}` : 'Broker'}</span>
-          {brokerState?.auth ? <span className={`broker-led ${brokerState.accountType === 'real' ? 'is-real' : 'is-demo'}`} /> : null}
-        </button>
-        <button
-          type="button"
-          className={`btn btn--pine ${pineArmed ? 'is-armed' : ''}`}
-          onClick={onOpenPine}
-          title="Pine Script automation"
-        >
-          <Icon name="code" size={16} />
-          <span className="btn__label">Pine</span>
-          {pineArmed ? <span className="pine-led" /> : null}
         </button>
         <div className="segmented" role="group" aria-label="Chart layout">
           <button type="button" className={layout === 'single' ? 'is-active' : ''} onClick={() => onLayout('single')} title="Single chart"><Icon name="single" size={15} /></button>
