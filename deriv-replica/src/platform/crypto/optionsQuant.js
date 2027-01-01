@@ -8,11 +8,13 @@ import {
   analyzeStrategy,
   blackScholes,
   clamp,
+  expectedMove,
   intrinsic,
   mean,
   realizedVolatility,
   summarizeChain,
 } from './optionsMath.js';
+import { dealerFlow } from './dealerFlow.js';
 
 export const SELL_WEIGHTS = {
   delta: 0.15,
@@ -33,6 +35,7 @@ export const SELL_THRESHOLDS = [
 
 const DAYS_PER_YEAR = 365;
 const HOURS_PER_YEAR = 24 * DAYS_PER_YEAR;
+const TIMEFRAME_HOURS = { '5m': 5 / 60, '15m': 15 / 60, '1H': 1, '4H': 4, '1D': 24 };
 
 function last(values, count) {
   return (values || []).slice(-count);
@@ -414,7 +417,7 @@ function component(value, low, high) {
   return 100 * clamp((value - low) / (high - low), 0, 1);
 }
 
-export function scoreSellStructure(structure, vol, market, { dte, eventChecked = false, minOi = 50, maxSpread = 0.25 }) {
+export function scoreSellStructure(structure, vol, market, { dte, eventChecked = false, minOi = 50, maxSpread = 0.25, micro = false, flow = null }) {
   const shorts = structure.shortOptions || [];
   if (!shorts.length) {
     return { decision: 'NO TRADE', score: 0, components: {}, hardFilters: ['No short leg'], reasonsFor: [], reasonsAgainst: [] };
@@ -462,11 +465,20 @@ export function scoreSellStructure(structure, vol, market, { dte, eventChecked =
   if (spread > maxSpread) reasonsAgainst.push(`Bid-ask spread ${(spread * 100).toFixed(1)}% above ${(maxSpread * 100).toFixed(0)}% limit`);
   if (oi < minOi) reasonsAgainst.push(`Open interest ${oi.toFixed(0)} below ${minOi}`);
   if (volume < 1) reasonsAgainst.push('No traded volume');
-  if (dte < 3) reasonsAgainst.push('Less than 3 days to expiry');
+  const minDte = micro ? 0.4 : 3;
+  if (dte < minDte) reasonsAgainst.push(`Less than ${minDte} days to expiry`);
   if (dte > 45) reasonsAgainst.push('More than 45 days to expiry');
+  if (micro) {
+    reasonsFor.push('Small-TF mode: short-dated expiry');
+    if (flow) {
+      if (flow.score >= 55) reasonsFor.push(`Forced-move score ${flow.score.toFixed(0)} / 100`);
+      else reasonsAgainst.push(`Forced-move score ${flow.score.toFixed(0)} / 100`);
+      if (flow.bias === 'RANGE') reasonsAgainst.push('No directional dealer pressure');
+    }
+  }
 
   const hardFilters = [];
-  if (dte < 3 || dte > 45) hardFilters.push('DTE outside 3-45 days');
+  if (dte < minDte || dte > 45) hardFilters.push(`DTE outside ${minDte}-45 days`);
   if (spread > maxSpread) hardFilters.push('Bid-ask spread too wide');
   if (oi < minOi) hardFilters.push('Open interest too thin');
   if (volume < 1) hardFilters.push('No volume');
@@ -475,7 +487,14 @@ export function scoreSellStructure(structure, vol, market, { dte, eventChecked =
   if (!(structure.maxLoss < 0) || !Number.isFinite(structure.maxLoss)) hardFilters.push('Maximum loss is not quantified');
   if (structure.kind === 'cash_put' && !structure.cashSecured) hardFilters.push('Cash securing not confirmed');
   if (structure.kind === 'covered_call' && !structure.covered) hardFilters.push('Call coverage not confirmed');
-  const popGate = structure.kind === 'iron_condor' ? 0.55 : 0.60;
+  if (micro) {
+    if (dte > 2.5) hardFilters.push('Small-TF mode requires expiry within 2.5 days');
+    if (delta > 0.30) hardFilters.push('Small-TF short delta above 0.30');
+    if (gamma1Pct > 0.35) hardFilters.push('Small-TF gamma above 35% of premium per 1% move');
+    if (flow && flow.score < 55) hardFilters.push('Forced-move score below 55');
+    if (flow && flow.bias === 'RANGE') hardFilters.push('No directional dealer pressure');
+  }
+  const popGate = micro ? 0.65 : structure.kind === 'iron_condor' ? 0.55 : 0.60;
   if (structure.pop < popGate) hardFilters.push(`POP below ${(popGate * 100).toFixed(0)}%`);
 
   let decision = 'NO TRADE';
@@ -577,13 +596,21 @@ export function analyzeSellOpportunities({
   covered = false,
   eventChecked = false,
   riskBudget = 1000,
+  marketCandles = [],
+  timeframe = '1H',
+  micro = false,
 }) {
   if (!(spot > 0) || !chain.length) return null;
   const summary = summarizeChain(chain, spot, now);
-  const chosenExpiry = expiry || summary.defaultExpiry;
-  const row = summary.expiries.find(item => item.expiry === chosenExpiry) || summary.defaultRow;
+  const microRow = micro
+    ? summary.expiries
+      .filter(item => item.dte >= 0.4 && item.dte <= 2.5 && item.strikes >= 8)
+      .sort((a, b) => a.dte - b.dte)[0] || null
+    : null;
+  const chosenExpiry = expiry || microRow?.expiry || summary.defaultExpiry;
+  const row = summary.expiries.find(item => item.expiry === chosenExpiry) || microRow || summary.defaultRow;
   if (!row) return null;
-  const market = marketRead(candles);
+  const market = marketRead(marketCandles.length ? marketCandles : candles);
   const vol = volState({
     candles,
     dailyCandles,
@@ -596,6 +623,15 @@ export function analyzeSellOpportunities({
   });
   if (!(vol.modelSigma > 0)) return null;
   const enriched = enrichChain(chain, vol.modelSigma);
+  const flow = dealerFlow({
+    chain: enriched,
+    spot,
+    now,
+    expiry: chosenExpiry,
+    micro,
+    timeframe,
+    market,
+  });
   const options = enriched.filter(option => option.expiry === chosenExpiry);
   const structures = buildSellStructures({
     chain: enriched,
@@ -611,9 +647,11 @@ export function analyzeSellOpportunities({
     const scoring = scoreSellStructure(structure, vol, market, {
       dte: row.dte,
       eventChecked,
+      micro,
+      flow,
     });
     const short = structure.shortOptions[0];
-    const sizing = sizePosition(structure, riskBudget);
+    const sizing = sizePosition(structure, riskBudget, { maxContracts: micro ? 5 : 25 });
     if (sizing.contracts <= 0) {
       scoring.decision = 'NO TRADE';
       scoring.hardFilters = [...scoring.hardFilters, 'Risk budget too small for one contract'];
@@ -671,6 +709,8 @@ export function analyzeSellOpportunities({
       rewardRisk: structure.rewardRisk,
       returnOnRisk: structure.returnOnRisk,
       modelSigma: vol.modelSigma,
+      flowScore: flow?.score ?? null,
+      flowBias: flow?.bias ?? null,
       limitations: vol.limitations,
     };
   }).sort((a, b) => b.score - a.score);
@@ -685,6 +725,30 @@ export function analyzeSellOpportunities({
       : best.decision === 'CONDITIONAL'
         ? 'CONDITIONAL'
         : 'NO TRADE';
+  const timeframeHours = TIMEFRAME_HOURS[timeframe] || 1;
+  const horizonHours = micro ? clamp(timeframeHours * 4, 0.5, 24) : 24;
+  const horizonMove = expectedMove(spot, vol.modelSigma, horizonHours / HOURS_PER_YEAR);
+  const bestBreakeven = best?.breakevens?.length
+    ? best.breakevens.reduce((nearest, level) => (
+      Math.abs(level - spot) < Math.abs(nearest - spot) ? level : nearest
+    ), best.breakevens[0])
+    : null;
+  const bestContracts = Math.max(1, best?.sizing?.contracts || 1);
+  const netGammaPerContract = best ? best.portfolioGreeks.gamma / bestContracts : 0;
+  const thetaPerContract = best ? best.portfolioGreeks.theta / bestContracts : 0;
+  const microState = {
+    enabled: micro,
+    timeframe,
+    timeframeHours,
+    horizonHours,
+    horizonMove,
+    horizonMovePct: spot > 0 ? horizonMove / spot : null,
+    expiryHours: row.dte * 24,
+    timeStopHours: flow?.timeStopHours ?? Math.min(row.dte * 24 * 0.5, 8),
+    gammaPer1Pct: best ? Math.abs(netGammaPerContract) * spot * spot * 0.01 : null,
+    thetaPerHour: best ? thetaPerContract / 24 : null,
+    breakevenDistancePct: bestBreakeven == null ? null : (bestBreakeven - spot) / spot,
+  };
   return {
     sellOnly: true,
     spot,
@@ -705,8 +769,13 @@ export function analyzeSellOpportunities({
     skew: row.skew,
     termSlope: vol.termSlope,
     eventChecked,
+    timeframe,
+    micro: microState,
+    flow,
     limitations: [
       ...vol.limitations,
+      ...(flow?.limitations || []),
+      ...(micro ? ['Small-TF mode uses the nearest daily expiry; Deribit has no 5-minute options.'] : []),
       ...(eventChecked ? [] : ['Macro-event check is unconfirmed']),
     ],
   };

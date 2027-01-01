@@ -53,6 +53,7 @@ deriv-replica/src/
     OptionsTerminal.jsx           options-only shell
     CryptoChart.jsx               canvas chart + full drawing/indicator toolbar
     optionsQuant.js               live sell-only model
+    dealerFlow.js                 estimated dealer gamma / forced-move map
     optionsMath.js                BSM, greeks, IV, payoff analysis
     optionsProvider.js            Deribit chain adapter
     cryptoCandles.js              OKX candle adapter (Coinbase fallback)
@@ -109,7 +110,8 @@ No value is invented. Missing DVOL, missing candles or a short history produces
 `analyzeSellOpportunities` is the live engine. It:
 
 1. Summarizes the chain and picks the 3–14 day expiry with the most open
-   interest.
+   interest. In Small-TF mode it picks the nearest listed expiry in the
+   0.4–2.5 day window instead.
 2. Computes `RV7` (168 hourly bars), `RV30` (30 daily bars),
    `ExpectedRV = 0.65 RV7 + 0.35 RV30`, `VRP = ATM IV − ExpectedRV`,
    `IV rank/percentile` from DVOL and `ModelVol = 0.75 ExpectedRV + 0.25 IV`.
@@ -126,10 +128,12 @@ Delta 15% · Gamma 15% · Vega/VRP 20% · Theta 15%
 IV rank 10% · Pricing 10% · Liquidity 5% · Structure 10%
 ```
 
-6. Applies hard filters before the score can matter: DTE 3–45, spread ≤ 25%,
-   OI ≥ 50, volume ≥ 1, short delta ≤ 0.45, EV > 0, finite max loss, POP ≥ 60%
-   (55% for an iron condor), cash/covered acknowledgement where required, and
-   a non-zero position size under the risk budget.
+6. Applies hard filters before the score can matter: DTE 3–45 (0.4–2.5 in
+   Small-TF mode), spread ≤ 25%, OI ≥ 50, volume ≥ 1, short delta ≤ 0.45
+   (≤ 0.30 in Small-TF), EV > 0, finite max loss, POP ≥ 60% (55% for an iron
+   condor, 65% in Small-TF), cash/covered acknowledgement where required, and
+   a non-zero position size under the risk budget. Small-TF also requires a
+   forced-move score of at least 55 and a directional dealer bias.
 7. Maps score to `STRONG SELL CANDIDATE` (90+), `SELL CANDIDATE` (80+),
    `CONDITIONAL` (70+) or `NO TRADE`. If the macro-event check is unconfirmed,
    a SELL decision is capped at `CONDITIONAL`.
@@ -148,6 +152,28 @@ spread is `NO TRADE`.
 - Covered call max loss is `spot − credit + fees`; collateral is spot.
 - Vertical and condor max loss is `width − credit + fees`.
 - Max profit is `credit − fees`; EV and sizing use the net figures.
+
+### Small-TF and dealer flow
+
+`dealerFlow.js` estimates dealer positioning from the listed chain. It sums
+Black-Scholes gamma weighted by open interest, with calls positive and puts
+negative, then reports:
+
+- estimated net GEX and the largest gamma strikes;
+- the cumulative gamma flip, max pain, call wall and put wall;
+- a `PIN`, `UP`, `DOWN` or `RANGE` bias and a 0–100 forced-move score;
+- a trigger, invalidation and time stop for the nearest listed expiry.
+
+The read is explicitly an estimate: Deribit does not publish a dealer tape.
+The UI labels it "estimated" and the limitations list says a large print can
+invalidate the map.
+
+Small-TF mode uses the selected chart interval for `marketRead` while keeping
+the 168 hourly bars for RV7. It defaults to `15m` and the nearest daily expiry
+(about 0.7–2.7 days on Deribit). It is designed for a few setups per day, not
+for 5-minute options: Deribit does not list them. The expiry, gamma-per-1%
+move, theta-per-hour, expected horizon move, breakeven distance and time stop
+are shown in the Small-TF panel.
 
 ### Stress
 
@@ -178,7 +204,8 @@ Results are written to `quant/results/backtest.json` and copied to
 Node suites:
 
 - `tests/optionsQuant.test.mjs` — BSM parity/IV, DVOL ranking, market read,
-  sell-only structures, hard filters, sizing, stress, full analysis.
+  sell-only structures, hard filters, sizing, stress, full analysis, dealer
+  flow and Small-TF expiry selection.
 - Existing suites for legacy modules remain green.
 
 Python:

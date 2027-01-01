@@ -270,7 +270,32 @@ Protocol:
 Metrics: trade count, win rate, average P&L, profit factor, Sharpe (weekly,
 annualized), max drawdown, return on risk and tail loss.
 
-## 11. Limitations
+## 11. Small-timeframe and dealer-flow mode
+
+The live terminal has an optional **Small TF** mode for a few setups per day.
+It uses the selected chart interval (5m, 15m, 1H or 4H) for the structure read
+and the nearest listed daily expiry, normally 0.7–2.7 days on Deribit. Deribit
+does not list 5-minute options, so the model does not pretend it can.
+
+The mode tightens the gates: expiry ≤ 2.5 days, short delta ≤ 0.30, gamma
+≤ 35% of premium per 1% move, POP ≥ 65%, and a forced-move score ≥ 55 with a
+non-`RANGE` dealer bias. Position size is capped at five contracts.
+
+`dealerFlow.js` estimates the dealer gamma map from open interest:
+
+```
+Net GEX   = Σ(call gamma × OI) − Σ(put gamma × OI)
+Gamma flip = strike where cumulative net GEX crosses zero
+Max pain   = strike that minimizes aggregate intrinsic value at expiry
+```
+
+It reports the gamma flip, max pain, call wall, put wall, largest gamma
+strikes and a `PIN`, `UP`, `DOWN` or `RANGE` bias. The sign convention is
+calls positive, puts negative, and the result is labelled an estimate because
+the public API does not publish a dealer tape. It is a pressure map, not a
+guarantee.
+
+## 12. Limitations
 
 - Only BTC and ETH have liquid Deribit option chains. The other 28 majors do
   not have a usable listed option surface.

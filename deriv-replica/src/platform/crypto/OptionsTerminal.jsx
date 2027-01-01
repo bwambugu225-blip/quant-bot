@@ -10,6 +10,7 @@ const CURRENCIES = [
 
 const TABS = [
   ['signal', 'SIGNAL'],
+  ['flow', 'FORCED MOVE'],
   ['chain', 'CHAIN'],
   ['strategies', 'STRUCTURES'],
   ['risk', 'RISK'],
@@ -91,6 +92,8 @@ function Verdict({ signal }) {
         </Tag>
         <Tag tone="purple">SELL ONLY</Tag>
         {best ? <Tag tone="neutral">{best.riskClass} RISK</Tag> : null}
+        {signal.micro?.enabled ? <Tag tone="cool">SMALL TF</Tag> : null}
+        {signal.flow ? <Tag tone={signal.flow.bias === 'UP' || signal.flow.bias === 'DOWN' ? 'sell' : 'warn'}>{signal.flow.bias} FLOW</Tag> : null}
         {signal.eventChecked ? <Tag tone="cool">EVENT CHECKED</Tag> : <Tag tone="warn">EVENT UNCHECKED</Tag>}
       </div>
       {best ? (
@@ -108,6 +111,83 @@ function Verdict({ signal }) {
         </div>
       ) : null}
     </section>
+  );
+}
+
+function MicroPanel({ signal }) {
+  const micro = signal?.micro;
+  if (!micro?.enabled) return null;
+  return (
+    <section className="opt-card">
+      <header className="opt-card__head">
+        <div><span className="opt-kicker">SMALL-TF EXECUTION</span><h3>{micro.timeframe.toUpperCase()} · {micro.horizonHours.toFixed(1)}h horizon</h3></div>
+        <Tag tone="cool">FEW TRADES / DAY</Tag>
+      </header>
+      <div className="opt-vol-grid">
+        <Metric label="Timeframe" value={micro.timeframe.toUpperCase()} hint={`${micro.timeframeHours.toFixed(2)}h bars`} />
+        <Metric label="Expiry" value={`${micro.expiryHours.toFixed(1)}h`} hint="nearest listed expiry" />
+        <Metric label="Expected move" value={money(micro.horizonMove, 0)} hint={`${pct(micro.horizonMovePct, 2)} over horizon`} />
+        <Metric label="Breakeven distance" value={micro.breakevenDistancePct == null ? '—' : signedPct(micro.breakevenDistancePct, 2)} tone={micro.breakevenDistancePct == null ? '' : micro.breakevenDistancePct > 0 ? 'up' : 'down'} />
+        <Metric label="Gamma / 1%" value={micro.gammaPer1Pct == null ? '—' : money(micro.gammaPer1Pct, 0)} hint="USD per contract" />
+        <Metric label="Theta / hour" value={micro.thetaPerHour == null ? '—' : money(micro.thetaPerHour, 2)} hint="USD per contract" />
+        <Metric label="Time stop" value={`${micro.timeStopHours.toFixed(1)}h`} hint="hard exit window" />
+      </div>
+      <p className="opt-note">Small-TF mode uses the selected chart interval for structure and the nearest listed daily expiry. Deribit does not list 5-minute options; the expiry is still measured in hours.</p>
+    </section>
+  );
+}
+
+function FlowPanel({ signal }) {
+  const flow = signal?.flow;
+  if (!flow) return <p className="opt-note">No option flow map for this expiry. The chain is too thin or has no open interest.</p>;
+  const tone = flow.bias === 'UP' || flow.bias === 'DOWN' ? 'sell' : 'warn';
+  return (
+    <div className="opt-flow">
+      <section className="opt-card">
+        <header className="opt-card__head">
+          <div><span className="opt-kicker">ESTIMATED DEALER FLOW</span><h3>Where dealer hedging can force a move</h3></div>
+          <div className="opt-strategy__score"><strong>{flow.score.toFixed(0)}</strong><Tag tone={tone}>{flow.bias}</Tag></div>
+        </header>
+        <div className="opt-vol-grid">
+          <Metric label="Gamma flip" value={flow.gammaFlip == null ? '—' : money(flow.gammaFlip, 0)} hint="dealer gamma zero" />
+          <Metric label="Max pain" value={flow.maxPain == null ? '—' : money(flow.maxPain, 0)} hint="expiry magnet" />
+          <Metric label="Call wall" value={flow.callWall == null ? '—' : money(flow.callWall, 0)} hint="largest call gamma" />
+          <Metric label="Put wall" value={flow.putWall == null ? '—' : money(flow.putWall, 0)} hint="largest put gamma" />
+          <Metric label="Net GEX" value={money(flow.netGex, 0)} hint="estimated USD gamma" tone={flow.netGex > 0 ? 'up' : 'down'} />
+          <Metric label="Trigger" value={flow.trigger == null ? '—' : money(flow.trigger, 0)} hint="acceptance level" />
+          <Metric label="Invalidation" value={flow.invalidation == null ? '—' : money(flow.invalidation, 0)} hint="flow flips" />
+          <Metric label="Time stop" value={`${flow.timeStopHours.toFixed(1)}h`} hint={`${flow.dte.toFixed(2)}D expiry`} />
+        </div>
+        <p className="opt-flow__scenario">{flow.scenario}</p>
+        <p className="opt-note">Estimated from open interest, not a dealer tape. This is a probabilistic pressure map, not a guarantee.</p>
+      </section>
+      <section className="opt-card">
+        <header className="opt-card__head"><div><span className="opt-kicker">GAMMA LADDER</span><h3>Largest estimated gamma strikes</h3></div></header>
+        <div className="opt-chain-wrap">
+          <table className="opt-chain">
+            <thead><tr><th>STRIKE</th><th>NET GAMMA</th><th>CALL OI</th><th>PUT OI</th><th>DISTANCE</th></tr></thead>
+            <tbody>
+              {flow.topStrikes.map(row => (
+                <tr key={row.strike} className={Math.abs(row.distancePct) < 0.005 ? 'is-atm' : ''}>
+                  <td className="opt-chain__strike">{money(row.strike, 0)}</td>
+                  <td className={row.netGamma >= 0 ? 'is-up' : 'is-down'}>{money(row.netGamma, 0)}</td>
+                  <td>{Math.round(row.callOi).toLocaleString()}</td>
+                  <td>{Math.round(row.putOi).toLocaleString()}</td>
+                  <td className={row.distancePct >= 0 ? 'is-up' : 'is-down'}>{signedPct(row.distancePct, 2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="opt-card">
+        <header className="opt-card__head"><div><span className="opt-kicker">ASSUMPTIONS</span><h3>What this map can and cannot see</h3></div></header>
+        <ul className="opt-limitations">
+          {flow.assumptions.map(item => <li key={item}>{item}</li>)}
+          {flow.limitations.map(item => <li key={item}>{item}</li>)}
+        </ul>
+      </section>
+    </div>
   );
 }
 
@@ -429,7 +509,9 @@ export default function OptionsTerminal() {
           <span><em>SPOT</em> {desk.spot ? money(desk.spot, 0) : '—'}</span>
           <span><em>ATM IV</em> {signal ? pct(signal.atmIv) : '—'}</span>
           <span><em>VRP</em> {signal?.vol?.vrp == null ? '—' : `${(signal.vol.vrp * 100).toFixed(1)} pp`}</span>
-          <span><em>EXPIRY</em> {signal?.dte ? `${signal.dte.toFixed(1)}D` : '—'}</span>
+          <span><em>EXPIRY</em> {signal?.dte ? `${signal.dte.toFixed(2)}D` : '—'}</span>
+          <span><em>TF</em> {desk.timeframe.toUpperCase()}</span>
+          <span><em>FLOW</em> {signal?.flow ? `${signal.flow.score.toFixed(0)} ${signal.flow.bias}` : '—'}</span>
           <span><em>FEED</em> {desk.phase === 'ready' ? 'LIVE' : desk.phase.toUpperCase()}</span>
         </div>
         <button type="button" className="opt-sync" onClick={desk.refresh} disabled={desk.phase === 'loading'}>SYNC</button>
@@ -439,6 +521,7 @@ export default function OptionsTerminal() {
         <label className="opt-check"><input type="checkbox" checked={desk.eventChecked} onChange={event => desk.setEventChecked(event.target.checked)} /> MACRO EVENT CHECKED</label>
         <label className="opt-check"><input type="checkbox" checked={desk.cashSecured} onChange={event => desk.setCashSecured(event.target.checked)} /> CASH-SECURED PUT</label>
         <label className="opt-check"><input type="checkbox" checked={desk.covered} onChange={event => desk.setCovered(event.target.checked)} /> COVERED CALL</label>
+        <label className="opt-check"><input type="checkbox" checked={desk.micro} onChange={event => desk.setMicro(event.target.checked)} /> SMALL TF</label>
         <label className="opt-budget">RISK BUDGET <input type="number" min="10" step="10" value={desk.riskBudget} onChange={event => desk.setRiskBudget(Math.max(10, Number(event.target.value) || 10))} /></label>
         <span className="opt-controls__note">SELL-ONLY · DEFINED-RISK · NO ORDERS</span>
       </div>
@@ -460,6 +543,7 @@ export default function OptionsTerminal() {
             </div>
             <aside className="opt-main__side">
               <Verdict signal={signal} />
+              <MicroPanel signal={signal} />
               <VolPanel signal={signal} />
               <ScorePanel report={best} />
             </aside>
@@ -476,6 +560,7 @@ export default function OptionsTerminal() {
                 <Reasons report={best} />
               </div>
             ) : null}
+            {tab === 'flow' ? <FlowPanel signal={signal} /> : null}
             {tab === 'chain' ? <ChainTable signal={signal} /> : null}
             {tab === 'strategies' ? <StrategyBoard signal={signal} /> : null}
             {tab === 'risk' ? <RiskPanel signal={signal} /> : null}

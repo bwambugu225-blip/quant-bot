@@ -12,6 +12,7 @@ import {
   volState,
 } from '../src/platform/crypto/optionsQuant.js';
 import { blackScholes, impliedVolatility } from '../src/platform/crypto/optionsMath.js';
+import { dealerFlow } from '../src/platform/crypto/dealerFlow.js';
 import { candlesUpstreamUrl } from '../server/cryptoCandlesRoute.js';
 
 const NOW = Date.UTC(2026, 0, 1);
@@ -170,4 +171,55 @@ test('candle proxy only exposes BTC/ETH and known bars', () => {
   assert.ok(candlesUpstreamUrl('eth', '1D', 120).includes('ETH-USDT'));
   assert.equal(candlesUpstreamUrl('SOL', '1H', 300), null);
   assert.equal(candlesUpstreamUrl('BTC', '2H', 300), null);
+});
+
+
+test('dealer flow builds gamma walls, max pain and a forced-move score', () => {
+  const spot = 52000;
+  const chain = syntheticChain(spot);
+  const flow = dealerFlow({
+    chain,
+    spot,
+    now: NOW,
+    expiry: EXPIRY,
+    micro: false,
+    maxDte: 14,
+    timeframe: '15m',
+    market: { trend: 30 },
+  });
+  assert.ok(flow);
+  assert.ok(flow.score >= 0 && flow.score <= 100);
+  assert.ok(flow.maxPain > 0);
+  assert.ok(flow.callWall > 0);
+  assert.ok(flow.putWall > 0);
+  assert.ok(flow.topStrikes.length > 0);
+  assert.equal(typeof flow.scenario, 'string');
+});
+
+test('small-TF mode picks the nearest listed expiry and exposes an intraday plan', () => {
+  const spot = 52000;
+  const shortExpiry = NOW + 86400000;
+  const chain = syntheticChain(spot).map(row => ({ ...row, expiry: shortExpiry, dte: 1 }));
+  const signal = analyzeSellOpportunities({
+    chain,
+    spot,
+    now: NOW,
+    candles: syntheticCandles(),
+    marketCandles: syntheticCandles(),
+    dailyCandles: syntheticCandles(),
+    dvol: Array.from({ length: 120 }, (_, index) => [index, 0, 0, 0, 40 + index * 0.2]),
+    cashSecured: true,
+    covered: false,
+    eventChecked: true,
+    riskBudget: 5000,
+    timeframe: '15m',
+    micro: true,
+  });
+  assert.ok(signal);
+  assert.equal(signal.micro.enabled, true);
+  assert.equal(signal.micro.timeframe, '15m');
+  assert.ok(signal.micro.expiryHours > 0);
+  assert.ok(signal.micro.horizonHours <= 24);
+  assert.ok(signal.micro.horizonMove > 0);
+  assert.ok(signal.flow);
 });

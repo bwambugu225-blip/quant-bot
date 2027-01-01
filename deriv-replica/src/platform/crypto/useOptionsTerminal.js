@@ -15,8 +15,14 @@ function readPrefs() {
 
 export function useOptionsTerminal() {
   const prefs = React.useMemo(readPrefs, []);
+  const initialMicro = prefs.micro !== false;
   const [currency, setCurrency] = React.useState(prefs.currency === 'ETH' ? 'ETH' : 'BTC');
-  const [timeframe, setTimeframe] = React.useState(prefs.timeframe || '1H');
+  const [timeframe, setTimeframe] = React.useState(initialMicro && prefs.timeframe === '1D' ? '15m' : prefs.timeframe || '15m');
+  const [micro, setMicro] = React.useState(initialMicro);
+  const setSmallTimeframe = React.useCallback(value => {
+    setMicro(Boolean(value));
+    if (value && timeframe === '1D') setTimeframe('15m');
+  }, [timeframe]);
   const [eventChecked, setEventChecked] = React.useState(Boolean(prefs.eventChecked));
   const [cashSecured, setCashSecured] = React.useState(prefs.cashSecured !== false);
   const [covered, setCovered] = React.useState(Boolean(prefs.covered));
@@ -47,10 +53,10 @@ export function useOptionsTerminal() {
   React.useEffect(() => {
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
-        currency, timeframe, eventChecked, cashSecured, covered, riskBudget,
+        currency, timeframe, eventChecked, cashSecured, covered, riskBudget, micro,
       }));
     } catch { /* storage can be blocked */ }
-  }, [currency, timeframe, eventChecked, cashSecured, covered, riskBudget]);
+  }, [currency, timeframe, eventChecked, cashSecured, covered, riskBudget, micro]);
 
   const load = React.useCallback(async () => {
     abortRef.current?.abort();
@@ -92,6 +98,9 @@ export function useOptionsTerminal() {
 
   React.useEffect(() => {
     setExpiry(null);
+  }, [currency, timeframe, micro]);
+
+  React.useEffect(() => {
     setState({ phase: 'loading', chain: [], spot: null, dvol: [], candles: [], modelCandles: [], dailyCandles: [], error: null, updatedAt: 0 });
     load();
     const timer = setInterval(load, 20000);
@@ -107,17 +116,20 @@ export function useOptionsTerminal() {
     now: state.updatedAt || Date.now(),
     expiry,
     candles: state.modelCandles.length ? state.modelCandles : state.candles,
+    marketCandles: state.candles,
     dailyCandles: state.dailyCandles,
     dvol: state.dvol,
     cashSecured,
     covered,
     eventChecked,
     riskBudget,
-  }), [state.chain, state.spot, state.updatedAt, state.modelCandles, state.candles, state.dailyCandles, state.dvol, expiry, cashSecured, covered, eventChecked, riskBudget]);
+    timeframe,
+    micro,
+  }), [state.chain, state.spot, state.updatedAt, state.modelCandles, state.candles, state.dailyCandles, state.dvol, expiry, cashSecured, covered, eventChecked, riskBudget, timeframe, micro]);
 
   const selectedExpiry = expiry && signal?.summary?.expiries?.some(row => row.expiry === expiry)
     ? expiry
-    : signal?.summary?.defaultExpiry || null;
+    : signal?.expiry || signal?.summary?.defaultExpiry || null;
 
   return {
     ...state,
@@ -125,6 +137,8 @@ export function useOptionsTerminal() {
     setCurrency,
     timeframe,
     setTimeframe,
+    micro,
+    setMicro: setSmallTimeframe,
     expiry: selectedExpiry,
     setExpiry,
     eventChecked,

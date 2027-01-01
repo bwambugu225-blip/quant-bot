@@ -1,8 +1,6 @@
 {
-  "name": "SYNTH DESK",
-  "description": "Multi-asset trading terminal for Deriv synthetic indices, forex, commodities, indices, and crypto with live charting, price-action strategy, and Gemini/Local AI fallback.",
+  "name": "APEX OPTIONS QUANT",
+  "description": "Sell-only BTC/ETH options analytics terminal with live Deribit chain, BSM pricing, Greeks, volatility risk premium, defined-risk credit structures and a small-timeframe dealer-flow map.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": []
 }
