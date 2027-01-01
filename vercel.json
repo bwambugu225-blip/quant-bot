@@ -3,7 +3,6 @@
   "buildCommand": "bash scripts/build-site.sh",
   "outputDirectory": "public_out",
   "rewrites": [
-    { "source": "/callback.html", "destination": "/callback.html" },
     { "source": "/((?!assets/|api/).*)", "destination": "/index.html" }
   ],
   "headers": [

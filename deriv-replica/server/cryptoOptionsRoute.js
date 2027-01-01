@@ -9,12 +9,14 @@ const CURRENCIES = new Set(['BTC', 'ETH']);
 const cache = new Map();
 const TTL = 15000;
 
-export function optionsUpstreamUrls(currency) {
+export function optionsUpstreamUrls(currency, now = Date.now()) {
   const ccy = String(currency || '').toUpperCase();
   if (!CURRENCIES.has(ccy)) return null;
+  const start = now - 1000 * 86400000;
   return {
     instruments: `${DERIBIT}/get_instruments?currency=${ccy}&kind=option&expired=false`,
     books: `${DERIBIT}/get_book_summary_by_currency?currency=${ccy}&kind=option`,
+    dvol: `${DERIBIT}/get_volatility_index_data?currency=${ccy}&start_timestamp=${start}&end_timestamp=${now}&resolution=1D`,
   };
 }
 
@@ -36,18 +38,24 @@ export async function handleCryptoOptionsRequest(req, res) {
     return;
   }
   try {
-    const [instrumentsResponse, booksResponse] = await Promise.all([
+    const [instrumentsResponse, booksResponse, dvolResponse] = await Promise.all([
       fetch(urls.instruments, { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(12000) }),
       fetch(urls.books, { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(12000) }),
+      fetch(urls.dvol, { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(12000) }).catch(() => null),
     ]);
     if (!instrumentsResponse.ok || !booksResponse.ok) {
       throw new Error(`Deribit HTTP ${instrumentsResponse.status}/${booksResponse.status}`);
     }
-    const [instruments, books] = await Promise.all([instrumentsResponse.json(), booksResponse.json()]);
+    const [instruments, books, dvol] = await Promise.all([
+      instrumentsResponse.json(),
+      booksResponse.json(),
+      dvolResponse?.ok ? dvolResponse.json().catch(() => null) : Promise.resolve(null),
+    ]);
     const body = JSON.stringify({
       currency,
       instruments: instruments.result || [],
       books: books.result || [],
+      dvol: dvol?.result?.data || [],
       ts: Date.now(),
     });
     cache.set(currency, { at: Date.now(), body });

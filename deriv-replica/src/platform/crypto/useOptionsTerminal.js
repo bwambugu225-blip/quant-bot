@@ -1,0 +1,141 @@
+import React from 'react';
+import { fetchOptionChain } from './optionsProvider.js';
+import { fetchCryptoCandles } from './cryptoCandles.js';
+import { analyzeSellOpportunities } from './optionsQuant.js';
+
+const STORE_KEY = 'apex_options_terminal_v2';
+
+function readPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+export function useOptionsTerminal() {
+  const prefs = React.useMemo(readPrefs, []);
+  const [currency, setCurrency] = React.useState(prefs.currency === 'ETH' ? 'ETH' : 'BTC');
+  const [timeframe, setTimeframe] = React.useState(prefs.timeframe || '1H');
+  const [eventChecked, setEventChecked] = React.useState(Boolean(prefs.eventChecked));
+  const [cashSecured, setCashSecured] = React.useState(prefs.cashSecured !== false);
+  const [covered, setCovered] = React.useState(Boolean(prefs.covered));
+  const [riskBudget, setRiskBudget] = React.useState(Number(prefs.riskBudget) || 5000);
+  const [expiry, setExpiry] = React.useState(null);
+  const [state, setState] = React.useState({
+    phase: 'loading',
+    chain: [],
+    spot: null,
+    dvol: [],
+    candles: [],
+    modelCandles: [],
+    dailyCandles: [],
+    error: null,
+    updatedAt: 0,
+  });
+  const abortRef = React.useRef(null);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        currency, timeframe, eventChecked, cashSecured, covered, riskBudget,
+      }));
+    } catch { /* storage can be blocked */ }
+  }, [currency, timeframe, eventChecked, cashSecured, covered, riskBudget]);
+
+  const load = React.useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setState(current => ({
+      ...current,
+      phase: current.chain.length ? 'refreshing' : 'loading',
+      error: null,
+    }));
+    try {
+      const [chain, candles, modelCandles, daily] = await Promise.all([
+        fetchOptionChain(currency, { signal: controller.signal }),
+        fetchCryptoCandles(currency, timeframe, { signal: controller.signal, limit: 300 }),
+        fetchCryptoCandles(currency, '1H', { signal: controller.signal, limit: 300 }),
+        fetchCryptoCandles(currency, '1D', { signal: controller.signal, limit: 120 }).catch(() => []),
+      ]);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setState({
+        phase: 'ready',
+        chain: chain.rows,
+        spot: chain.spot,
+        dvol: chain.dvol || [],
+        candles,
+        modelCandles,
+        dailyCandles: daily,
+        error: null,
+        updatedAt: Date.now(),
+      });
+    } catch (error) {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setState(current => ({
+        ...current,
+        phase: current.chain.length ? 'ready' : 'error',
+        error: error?.message || 'Options feed unavailable',
+      }));
+    }
+  }, [currency, timeframe]);
+
+  React.useEffect(() => {
+    setExpiry(null);
+    setState({ phase: 'loading', chain: [], spot: null, dvol: [], candles: [], modelCandles: [], dailyCandles: [], error: null, updatedAt: 0 });
+    load();
+    const timer = setInterval(load, 20000);
+    return () => {
+      clearInterval(timer);
+      abortRef.current?.abort();
+    };
+  }, [load]);
+
+  const signal = React.useMemo(() => analyzeSellOpportunities({
+    chain: state.chain,
+    spot: state.spot,
+    now: state.updatedAt || Date.now(),
+    expiry,
+    candles: state.modelCandles.length ? state.modelCandles : state.candles,
+    dailyCandles: state.dailyCandles,
+    dvol: state.dvol,
+    cashSecured,
+    covered,
+    eventChecked,
+    riskBudget,
+  }), [state.chain, state.spot, state.updatedAt, state.modelCandles, state.candles, state.dailyCandles, state.dvol, expiry, cashSecured, covered, eventChecked, riskBudget]);
+
+  const selectedExpiry = expiry && signal?.summary?.expiries?.some(row => row.expiry === expiry)
+    ? expiry
+    : signal?.summary?.defaultExpiry || null;
+
+  return {
+    ...state,
+    currency,
+    setCurrency,
+    timeframe,
+    setTimeframe,
+    expiry: selectedExpiry,
+    setExpiry,
+    eventChecked,
+    setEventChecked,
+    cashSecured,
+    setCashSecured,
+    covered,
+    setCovered,
+    riskBudget,
+    setRiskBudget,
+    signal,
+    refresh: load,
+  };
+}

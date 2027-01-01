@@ -1,0 +1,190 @@
+{
+  "BTC": {
+    "currency": "BTC",
+    "method": "model-replication: DVOL + Black-Scholes, weekly 30-DTE iron condor or directional credit spread",
+    "train": {
+      "iv_rank_min": 0.25,
+      "vrp_min": 0.03,
+      "trades": 5,
+      "win_rate": 1.0,
+      "avg_pnl": 1639.349415364844,
+      "profit_factor": null,
+      "sharpe": 31.41742584671437,
+      "max_drawdown": 0.0,
+      "total_pnl": 8196.74707682422,
+      "avg_return_on_risk": 0.24571095933076137,
+      "worst_trade": 1261.327064508187
+    },
+    "out_of_sample": {
+      "trades": 2,
+      "win_rate": 1.0,
+      "avg_pnl": 1393.8381411933833,
+      "profit_factor": null,
+      "sharpe": 11.476239998988488,
+      "max_drawdown": 0.0,
+      "total_pnl": 2787.6762823867666,
+      "avg_return_on_risk": 0.2689403612954532,
+      "worst_trade": 774.5405418610774
+    },
+    "trades": [
+      {
+        "entry_ts": 1774396800000,
+        "exit_ts": 1776988800000,
+        "spot": 70080.5,
+        "iv": 0.5104,
+        "rv": 0.46975717005368023,
+        "iv_rank": 0.3530014341323498,
+        "vrp": 0.040642829946319736,
+        "credit": 2099.331672197887,
+        "max_loss": 5163.392023139696,
+        "pnl": 2013.1357405256892,
+        "return_on_risk": 0.38988628628309435,
+        "kind": "iron_condor",
+        "put_short": 64177.6003316001,
+        "put_long": 58722.59821594482,
+        "call_short": 78182.5554733995,
+        "call_long": 85445.27916873708
+      },
+      {
+        "entry_ts": 1780617600000,
+        "exit_ts": 1783209600000,
+        "spot": 60963.5,
+        "iv": 0.4914,
+        "rv": 0.40384772780554523,
+        "iv_rank": 0.30510585305105853,
+        "vrp": 0.08755227219445477,
+        "credit": 811.9305724335109,
+        "max_loss": 5233.578782989646,
+        "pnl": 774.5405418610774,
+        "return_on_risk": 0.14799443630781198,
+        "kind": "bear_call",
+        "put_short": 55990.20668818351,
+        "put_long": 51400.80971140939,
+        "call_short": 67709.12988334938,
+        "call_long": 73754.63923877254
+      }
+    ],
+    "equity": [
+      {
+        "ts": 1776988800000,
+        "pnl": 2013.1357405256892
+      },
+      {
+        "ts": 1783209600000,
+        "pnl": 2787.6762823867666
+      }
+    ],
+    "observations": 941,
+    "split_index": 658,
+    "limitations": [
+      "Deribit does not provide a free historical option chain; marks are Black-Scholes at DVOL.",
+      "Fees are 0.03% of index notional per leg plus 0.10% premium slippage.",
+      "One position at a time; no overlapping trades."
+    ]
+  },
+  "ETH": {
+    "currency": "ETH",
+    "method": "model-replication: DVOL + Black-Scholes, weekly 30-DTE iron condor or directional credit spread",
+    "train": {
+      "iv_rank_min": 0.35,
+      "vrp_min": 0.02,
+      "trades": 5,
+      "win_rate": 1.0,
+      "avg_pnl": 83.00526521548971,
+      "profit_factor": null,
+      "sharpe": 37.078972165054935,
+      "max_drawdown": 0.0,
+      "total_pnl": 415.0263260774486,
+      "avg_return_on_risk": 0.28558403626165507,
+      "worst_trade": 61.927998792518316
+    },
+    "out_of_sample": {
+      "trades": 3,
+      "win_rate": 1.0,
+      "avg_pnl": 48.43270458737231,
+      "profit_factor": null,
+      "sharpe": 9.69265927977108,
+      "max_drawdown": 0.0,
+      "total_pnl": 145.2981137621169,
+      "avg_return_on_risk": 0.2099515959088366,
+      "worst_trade": 27.365377868624485
+    },
+    "trades": [
+      {
+        "entry_ts": 1774396800000,
+        "exit_ts": 1776988800000,
+        "spot": 2123.05,
+        "iv": 0.7394,
+        "rv": 0.6360979836234405,
+        "iv_rank": 0.48466257668711643,
+        "vrp": 0.10330201637655945,
+        "credit": 92.67896320494037,
+        "max_loss": 251.33969247880077,
+        "pnl": 90.03862424173543,
+        "return_on_risk": 0.35823479910293016,
+        "kind": "iron_condor",
+        "put_short": 1882.0158035971606,
+        "put_long": 1654.7647340614435,
+        "call_short": 2505.026446950159,
+        "call_long": 2849.0451026339
+      },
+      {
+        "entry_ts": 1780617600000,
+        "exit_ts": 1783209600000,
+        "spot": 1574.1,
+        "iv": 0.6829999999999999,
+        "rv": 0.5533530297577663,
+        "iv_rank": 0.4289276807980049,
+        "vrp": 0.1296469702422336,
+        "credit": 28.338176044669154,
+        "max_loss": 202.78934327165913,
+        "pnl": 27.365377868624485,
+        "return_on_risk": 0.1349448517714537,
+        "kind": "bear_call",
+        "put_short": 1406.0475521149815,
+        "put_long": 1248.4637943642322,
+        "call_short": 1831.1172665653962,
+        "call_long": 2062.2447858817245
+      },
+      {
+        "entry_ts": 1795910400000,
+        "exit_ts": 1798502400000,
+        "spot": 1662.4,
+        "iv": 0.6576000000000001,
+        "rv": 0.5997256511284582,
+        "iv_rank": 0.668025823989127,
+        "vrp": 0.05787434887154186,
+        "credit": 28.92047212388087,
+        "max_loss": 204.0906070716922,
+        "pnl": 27.89411165175699,
+        "return_on_risk": 0.13667513685212593,
+        "kind": "bear_call",
+        "put_short": 1490.1451208198212,
+        "put_long": 1328.9980667936973,
+        "call_short": 1921.6688487660954,
+        "call_long": 2154.6799279616685
+      }
+    ],
+    "equity": [
+      {
+        "ts": 1776988800000,
+        "pnl": 90.03862424173543
+      },
+      {
+        "ts": 1783209600000,
+        "pnl": 117.40400211035993
+      },
+      {
+        "ts": 1798502400000,
+        "pnl": 145.2981137621169
+      }
+    ],
+    "observations": 941,
+    "split_index": 658,
+    "limitations": [
+      "Deribit does not provide a free historical option chain; marks are Black-Scholes at DVOL.",
+      "Fees are 0.03% of index notional per leg plus 0.10% premium slippage.",
+      "One position at a time; no overlapping trades."
+    ]
+  }
+}

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   analyzeStrategy,
   blackScholes,
-  buildVolatilityStrategies,
   expectedMove,
   impliedVolatility,
   normCdf,
@@ -111,34 +110,6 @@ test('chain summary finds ATM IV, term structure and 25-delta skew', () => {
   assert.ok(Math.abs(summary.atmIv - 0.55) < 1e-9);
   assert.ok(summary.expiries[0].openInterest > 0);
   assert.ok(Math.abs(summary.skew) < 1e-9);
-});
-
-test('rich implied volatility selects a short-vol structure', () => {
-  const chain = syntheticChain({ iv: 0.7 });
-  const built = buildVolatilityStrategies({ chain, spot: 100, now: NOW, realizedVol: 0.4 });
-  assert.equal(built.verdict, 'SELL PREMIUM');
-  assert.ok(built.vrp > 0.05);
-  assert.equal(built.recommended?.kind, 'short-vol');
-  assert.equal(built.recommended?.label, 'Iron condor');
-  assert.ok(built.recommended.maxLoss < 0);
-  assert.ok(built.recommended.pop >= 0.55);
-});
-
-test('cheap implied volatility selects a long-vol structure', () => {
-  const chain = syntheticChain({ iv: 0.3 });
-  const built = buildVolatilityStrategies({ chain, spot: 100, now: NOW, realizedVol: 0.7 });
-  assert.equal(built.verdict, 'BUY PREMIUM');
-  assert.ok(built.vrp < -0.05);
-  assert.equal(built.recommended?.kind, 'long-vol');
-  assert.equal(built.recommended?.label, 'Long straddle');
-  assert.ok(built.recommended.maxLoss < 0);
-});
-
-test('matching implied and realized volatility stands aside', () => {
-  const chain = syntheticChain({ iv: 0.5 });
-  const built = buildVolatilityStrategies({ chain, spot: 100, now: NOW, realizedVol: 0.5 });
-  assert.equal(built.verdict, 'STAND ASIDE');
-  assert.equal(built.recommended, null);
 });
 
 test('Deribit instrument and book parsers convert coin premium to USD', () => {

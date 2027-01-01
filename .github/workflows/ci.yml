@@ -45,3 +45,19 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run build --workspace=deriv-replica
+
+  quant:
+    name: quant
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: quant/requirements.txt
+      - run: python -m pip install -r quant/requirements.txt
+      - run: python -m unittest discover -s options_quant/tests
+        working-directory: quant
+        env:
+          PYTHONPATH: .

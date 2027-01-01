@@ -162,6 +162,7 @@ export async function fetchOptionChain(currency = 'BTC', { signal } = {}) {
   const instruments = parseOptionInstruments({ result: json.instruments });
   const books = parseOptionBooks({ result: json.books });
   const chain = buildOptionChain({ instruments, books }, json.ts || Date.now());
+  chain.dvol = Array.isArray(json.dvol) ? json.dvol : [];
   return writeCache(key, chain, 20000);
 }
 

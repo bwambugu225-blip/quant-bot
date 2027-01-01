@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { handleQuantRequest } from './server/quantRoute.js';
-import { handleCryptoDealerRequest } from './server/cryptoRoute.js';
 import { handleCryptoOptionsRequest } from './server/cryptoOptionsRoute.js';
+import { handleCryptoCandlesRequest } from './server/cryptoCandlesRoute.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -14,9 +13,8 @@ const isProd = process.env.NODE_ENV === 'production';
 async function createApp() {
   const app = express();
 
-  app.post('/api/quant', express.json({ limit: '512kb' }), handleQuantRequest);
-  app.get('/api/crypto/dealer', handleCryptoDealerRequest);
   app.get('/api/crypto/options', handleCryptoOptionsRequest);
+  app.get('/api/crypto/candles', handleCryptoCandlesRequest);
 
   if (isProd) {
     const dist = path.join(__dirname, 'dist');
@@ -43,7 +41,7 @@ async function createApp() {
   }
 
   app.listen(PORT, HOST, () => {
-    console.log(`SYNTH DESK listening on http://${HOST}:${PORT}`);
+    console.log(`APEX OPTIONS listening on http://${HOST}:${PORT}`);
   });
 }
 

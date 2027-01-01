@@ -10,10 +10,10 @@
     "build": "npm run build --workspace=deriv-replica",
     "start": "npm run start --workspace=deriv-replica",
     "preview": "npm run preview --workspace=deriv-replica",
-    "test": "npm test --workspace=deriv-replica"
+    "test": "npm test --workspace=deriv-replica",
+    "test:quant": "cd quant && PYTHONPATH=. python3 -m unittest discover -s options_quant/tests"
   },
   "dependencies": {
-    "@google/genai": "^3.12.0",
     "express": "^5.3.0"
   }
 }

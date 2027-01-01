@@ -2,3 +2,8 @@
 .env*
 public_out/
 node_modules/
+dist/
+quant/data/
+quant/__pycache__/
+quant/**/__pycache__/
+*.pyc
