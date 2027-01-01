@@ -24,20 +24,20 @@ Hard rules:
 
 | Input | Source | Use |
 | --- | --- | --- |
-| Crypto spot and OHLCV | OKX public candles, Coinbase fallback | trend, realized volatility, chart |
-| Non-crypto OHLCV | Yahoo chart API through the same-origin proxy | trend, realized volatility, chart |
-| Crypto option chain | Deribit public `get_instruments` + `get_book_summary_by_currency` | strikes, mids, IV, OI, volume |
-| Non-crypto option chain | CBOE delayed quote files through the proxy | strikes, mids, IV, OI, volume |
-| DVOL history | Deribit `get_volatility_index_data` | IV rank, IV percentile (crypto only) |
+| Spot and OHLCV | OKX public candles, Coinbase fallback | trend, realized volatility, chart |
+| Option chain | Deribit public `get_instruments` + `get_book_summary_by_currency` | strikes, mids, IV, OI, volume |
+| Option tape | Deribit public `get_last_trades_by_currency` | taker direction, premium, size, delta flow |
+| DVOL history | Deribit `get_volatility_index_data` | IV rank, IV percentile |
 | Rates | 0 for option marks | conservative; disclosed |
 
 Deribit quotes premiums in the base coin. Every premium is converted to USD
 using the chain's underlying price before any strategy math. The conversion is
-not a quote; it is the exchange's own `underlying_price` mark. CBOE quotes
-premiums per share; the model tags those rows with a 100-share multiplier and
-reports every structure per contract. CBOE IV is a decimal fraction and is not
-divided by 100. Non-crypto markets have no DVOL history, so IV rank and
-percentile remain unavailable and are disclosed as a limitation.
+not a quote; it is the exchange's own `underlying_price` mark.
+
+The trade tape is the taker side of each print. `orderflow.js` converts premium
+to USD with the print index price, joins chain delta by instrument name, and
+reports signed net delta, buy/sell premium, put/call premium, sweeps, largest
+prints and flow by strike. It is not dealer inventory.
 
 ## 3. Pricing and Greeks
 
@@ -304,11 +304,9 @@ guarantee.
 
 ## 12. Limitations
 
-- CBOE quotes are delayed; non-crypto chains can lag the live tape.
-- The CBOE coverage is a curated 40-market catalogue, not every listed root.
-- DVOL is a 30-day index; it is not the IV of every expiry. Non-crypto markets
-  have no DVOL history, so IV rank/percentile stay unavailable.
-- Equity and index premiums are reported per 100-share contract.
+- The public trade tape is taker flow, not dealer inventory.
+- The tape window is recent prints, not the whole session.
+- DVOL is a 30-day index; it is not the IV of every expiry.
 - The backtest is a model replication, not a historical quote replay.
 - Macro-event risk is a manual confirmation, not a live economic calendar.
 - The model does not execute orders, hold keys, or assume fills.

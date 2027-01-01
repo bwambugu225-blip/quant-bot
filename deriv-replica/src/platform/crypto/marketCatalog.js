@@ -52,6 +52,7 @@ export const MARKETS = [
 ];
 
 export const MARKET_GROUPS = [...new Set(MARKETS.map(market => market.group))];
+export const CRYPTO_MARKETS = MARKETS.filter(market => market.source === 'deribit');
 
 const BY_ID = new Map(MARKETS.map(market => [market.id, market]));
 

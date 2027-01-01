@@ -327,6 +327,7 @@
 .opt-tag--warn { color: var(--opt-amber); border-color: rgba(255, 209, 102, .3); background: rgba(255, 209, 102, .07); }
 .opt-tag--purple { color: var(--opt-purple); border-color: rgba(176, 107, 255, .3); background: rgba(176, 107, 255, .07); }
 .opt-tag--flat { color: #8294a7; }
+.opt-tag--down { color: var(--opt-pink); border-color: rgba(255, 77, 125, .3); background: rgba(255, 77, 125, .07); }
 
 .opt-verdict__grid,
 .opt-ticket-grid,
@@ -914,10 +915,17 @@
 html,
 body,
 #root {
+  height: auto;
   min-height: 100%;
   background: #04060b;
 }
 
 body {
   color-scheme: dark;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.opt-terminal {
+  min-height: 100dvh;
 }

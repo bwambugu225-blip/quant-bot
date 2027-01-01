@@ -1,12 +1,13 @@
 import React from 'react';
 import CryptoChart from './CryptoChart.jsx';
 import { useOptionsTerminal } from './useOptionsTerminal.js';
-import { MARKETS, MARKET_GROUPS } from './marketCatalog.js';
+import { CRYPTO_MARKETS } from './marketCatalog.js';
 import './optionsTerminal.css';
 
 const TABS = [
   ['signal', 'SIGNAL'],
   ['flow', 'FORCED MOVE'],
+  ['orderflow', 'ORDER FLOW'],
   ['chain', 'CHAIN'],
   ['strategies', 'STRUCTURES'],
   ['risk', 'RISK'],
@@ -179,6 +180,96 @@ function FlowPanel({ signal }) {
       </section>
       <section className="opt-card">
         <header className="opt-card__head"><div><span className="opt-kicker">ASSUMPTIONS</span><h3>What this map can and cannot see</h3></div></header>
+        <ul className="opt-limitations">
+          {flow.assumptions.map(item => <li key={item}>{item}</li>)}
+          {flow.limitations.map(item => <li key={item}>{item}</li>)}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+function timeAgo(ts, now = Date.now()) {
+  const seconds = Math.max(0, Math.round((now - ts) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.round(minutes / 60)}h`;
+}
+
+function OrderFlowPanel({ flow }) {
+  if (!flow) return <p className="opt-note">No option tape for this market yet. Deribit must report at least one recent option print.</p>;
+  const bullish = flow.bias === 'BULLISH' || flow.bias === 'BUY FLOW';
+  const bearish = flow.bias === 'BEARISH' || flow.bias === 'SELL FLOW';
+  const tone = bullish ? 'sell' : bearish ? 'down' : 'warn';
+  return (
+    <div className="opt-flow">
+      <section className="opt-card">
+        <header className="opt-card__head">
+          <div><span className="opt-kicker">LIVE ORDER FLOW</span><h3>Deribit taker tape, joined to chain delta</h3></div>
+          <div className="opt-strategy__score"><strong>{flow.score.toFixed(0)}</strong><Tag tone={tone}>{flow.bias}</Tag></div>
+        </header>
+        <div className="opt-vol-grid">
+          <Metric label="Net premium" value={money(flow.netPremium, 0)} hint={`${pct(flow.conviction, 1)} of gross`} tone={flow.netPremium >= 0 ? 'up' : 'down'} />
+          <Metric label="Buy premium" value={money(flow.buyPremium, 0)} hint="aggressive buyers" tone="up" />
+          <Metric label="Sell premium" value={money(flow.sellPremium, 0)} hint="aggressive sellers" tone="down" />
+          <Metric label="Net delta" value={money(flow.netDeltaUsd, 0)} hint="USD delta flow" tone={flow.netDeltaUsd >= 0 ? 'up' : 'down'} />
+          <Metric label="Call / put" value={flow.putCallRatio == null ? '—' : `${flow.putCallRatio.toFixed(2)}×`} hint="put premium / call premium" />
+          <Metric label="Prints" value={flow.prints.toLocaleString()} hint={`${flow.windowMinutes}m window`} />
+          <Metric label="Sweeps" value={flow.sweeps.toLocaleString()} hint="prints ≥ 10 contracts" />
+          <Metric label="Coverage" value={pct(flow.coverage, 0)} hint="matched to live delta" />
+        </div>
+        <p className="opt-flow__scenario">
+          {bullish
+            ? `Aggressive call buying is leading the tape. Net premium is ${money(flow.netPremium, 0)} and net delta flow is ${money(flow.netDeltaUsd, 0)} over the last ${flow.windowMinutes} minutes.`
+            : bearish
+              ? `Aggressive selling or put buying is leading the tape. Net premium is ${money(flow.netPremium, 0)} and net delta flow is ${money(flow.netDeltaUsd, 0)} over the last ${flow.windowMinutes} minutes.`
+              : `Buy and sell premium are balanced. Net premium is ${money(flow.netPremium, 0)} with ${money(flow.netDeltaUsd, 0)} net delta flow. Wait for a clean imbalance.`}
+        </p>
+        <p className="opt-note">This is the public trade tape, not dealer inventory. A taker buy is not proof a dealer sold. Large prints can be rolls, spreads or hedges.</p>
+      </section>
+      <section className="opt-card">
+        <header className="opt-card__head"><div><span className="opt-kicker">LARGEST PRINTS</span><h3>Biggest premium prints in the window</h3></div></header>
+        <div className="opt-chain-wrap">
+          <table className="opt-chain opt-trades__table">
+            <thead><tr><th>TIME</th><th>INSTRUMENT</th><th>SIDE</th><th>SIZE</th><th>PREMIUM</th><th>IV</th><th>DELTA</th></tr></thead>
+            <tbody>
+              {flow.topPrints.map(print => (
+                <tr key={`${print.tradeId}-${print.timestamp}`}>
+                  <td>{timeAgo(print.timestamp)}</td>
+                  <td className="opt-chain__strike">{print.name}</td>
+                  <td className={print.direction === 'buy' ? 'is-up' : 'is-down'}>{print.direction.toUpperCase()}</td>
+                  <td>{fmt(print.amount, 2)}</td>
+                  <td>{money(print.premiumUsd, 0)}</td>
+                  <td>{print.iv == null ? '—' : pct(print.iv, 1)}</td>
+                  <td>{print.delta == null ? '—' : print.delta.toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="opt-card">
+        <header className="opt-card__head"><div><span className="opt-kicker">FLOW BY STRIKE</span><h3>Where the tape is positioned</h3></div></header>
+        <div className="opt-chain-wrap">
+          <table className="opt-chain">
+            <thead><tr><th>EXPIRY</th><th>STRIKE</th><th>NET PREMIUM</th><th>NET DELTA</th><th>PRINTS</th></tr></thead>
+            <tbody>
+              {flow.topStrikes.map(row => (
+                <tr key={`${row.expiry}-${row.strike}`}>
+                  <td>{shortDate(row.expiry)}</td>
+                  <td className="opt-chain__strike">{money(row.strike, 0)}</td>
+                  <td className={row.netPremium >= 0 ? 'is-up' : 'is-down'}>{money(row.netPremium, 0)}</td>
+                  <td className={row.netDelta >= 0 ? 'is-up' : 'is-down'}>{money(row.netDelta, 0)}</td>
+                  <td>{row.count}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="opt-card">
+        <header className="opt-card__head"><div><span className="opt-kicker">ASSUMPTIONS</span><h3>What the tape can and cannot see</h3></div></header>
         <ul className="opt-limitations">
           {flow.assumptions.map(item => <li key={item}>{item}</li>)}
           {flow.limitations.map(item => <li key={item}>{item}</li>)}
@@ -436,7 +527,7 @@ function RiskPanel({ signal }) {
           {signal.limitations.map(item => <li key={item}>{item}</li>)}
           <li>POP and EV are lognormal model estimates, not guarantees.</li>
           <li>No execution, no keys, no assumed fills.</li>
-          <li>Crypto chains are Deribit; non-crypto chains are CBOE delayed quotes and may lag the live tape.</li>
+          <li>Crypto chains are live Deribit public data. The trade tape is recent prints, not dealer inventory.</li>
         </ul>
       </section>
     </div>
@@ -552,13 +643,9 @@ export default function OptionsTerminal() {
           <div><strong>APEX</strong><span>OPTIONS QUANT</span></div>
         </div>
         <div className="opt-pairs">
-          <select className="opt-market" value={desk.currency} onChange={event => desk.setCurrency(event.target.value)} aria-label="Option market">
-            {MARKET_GROUPS.map(group => (
-              <optgroup label={group} key={group}>
-                {MARKETS.filter(market => market.group === group).map(market => (
-                  <option key={market.id} value={market.id}>{market.label} · {market.name}</option>
-                ))}
-              </optgroup>
+          <select className="opt-market" value={desk.currency} onChange={event => desk.setCurrency(event.target.value)} aria-label="Crypto option market">
+            {CRYPTO_MARKETS.map(market => (
+              <option key={market.id} value={market.id}>{market.label} · {market.name}</option>
             ))}
           </select>
         </div>
@@ -570,6 +657,7 @@ export default function OptionsTerminal() {
           <span><em>EXPIRY</em> {signal?.dte ? `${signal.dte.toFixed(2)}D` : '—'}</span>
           <span><em>TF</em> {desk.timeframe.toUpperCase()}</span>
           <span><em>FLOW</em> {signal?.flow ? `${signal.flow.score.toFixed(0)} ${signal.flow.bias}` : '—'}</span>
+          <span><em>TAPE</em> {desk.orderflow ? `${desk.orderflow.score.toFixed(0)} ${desk.orderflow.bias}` : '—'}</span>
           <span><em>FEED</em> {desk.phase === 'ready' ? 'LIVE' : desk.phase.toUpperCase()}</span>
         </div>
         <button type="button" className="opt-sync" onClick={desk.refresh} disabled={desk.phase === 'loading'}>SYNC</button>
@@ -619,6 +707,7 @@ export default function OptionsTerminal() {
               </div>
             ) : null}
             {tab === 'flow' ? <FlowPanel signal={signal} /> : null}
+            {tab === 'orderflow' ? <OrderFlowPanel flow={desk.orderflow} /> : null}
             {tab === 'chain' ? <ChainTable signal={signal} /> : null}
             {tab === 'trades' ? <TradesPanel /> : null}
             {tab === 'strategies' ? <StrategyBoard signal={signal} /> : null}
@@ -629,7 +718,7 @@ export default function OptionsTerminal() {
       )}
 
       <footer className="opt-foot">
-        <span>APEX OPTIONS · DERIBIT + CBOE DELAYED · Black-Scholes-Merton · sell-only</span>
+        <span>APEX OPTIONS · BTC/ETH · DERIBIT LIVE · Black-Scholes-Merton · sell-only</span>
         <span>Analysis only. No broker. No orders. No guarantee. Crypto can gap and lose value.</span>
       </footer>
     </div>

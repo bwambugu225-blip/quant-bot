@@ -2,23 +2,22 @@
 
 ## What this repo is
 
-`deriv-replica/` is now an **options-only** terminal for 42 listed option
-markets: BTC and ETH on Deribit, plus CBOE indices, ETFs, commodities, bonds
-and large-cap equities. The Deriv broker layer, spot oracle, sniper desk,
-multi-chart workspace and all order-entry UI are removed from the app. The app
-has one purpose: find a liquid, defined-risk, **sell-only** option trade, or
-stand aside.
+`deriv-replica/` is now an **options-only** terminal for BTC and ETH on
+Deribit. The Deriv broker layer, spot oracle, sniper desk, multi-chart
+workspace and all order-entry UI are removed from the app. The app has one
+purpose: find a liquid, defined-risk, **sell-only** crypto option trade, or
+stand aside. The CBOE market catalogue and adapters remain in the tree as
+unmounted research code; the live selector is BTC/ETH only.
 
 The terminal has:
 
-- a grouped market selector (crypto, indices, US ETFs, commodities, bonds,
-  global ETFs and US equities), live spot, ATM IV, VRP, expiry and feed state;
+- a BTC/ETH selector, live spot, ATM IV, VRP, expiry and feed state;
 - a chart with candles/line, 5m/15m/1H/4H/1D, EMA 9/21/50, VWAP, Bollinger
   Bands, volume, RSI, MACD, ATR, zoom/pan, crosshair, trendline, horizontal and
   vertical lines, zone, Fibonacci and measure tools;
 - a sell-only decision panel with a 0–100 composite score;
-- tabs for the chain, every sell structure, stress/portfolio risk, every past
-  model trade and the out-of-sample validation;
+- tabs for the chain, every sell structure, stress/portfolio risk, the live
+  Deribit trade tape, every past model trade and the out-of-sample validation;
 - explicit limitations and a macro-event confirmation gate.
 
 Nothing in the app places an order. There is no broker integration, no API key,
@@ -58,9 +57,10 @@ deriv-replica/src/
     optionsQuant.js               live sell-only model
     dealerFlow.js                 estimated dealer gamma / forced-move map
     optionsMath.js                BSM, greeks, IV, payoff analysis
-    optionsProvider.js            Deribit + CBOE chain adapter
-    marketCatalog.js              42-market option catalogue
-    cboeChain.js                  CBOE OSI parser and chain normalizer
+    optionsProvider.js            Deribit chain adapter (CBOE research path)
+    orderflow.js                  Deribit trade-tape parser and aggregator
+    marketCatalog.js              market catalogue (live selector uses BTC/ETH)
+    cboeChain.js                  CBOE OSI parser (research, not mounted)
     cryptoCandles.js              OKX / Yahoo candle adapters
     useOptionsTerminal.js         React wiring
     optionsTerminal.css           terminal theme
@@ -71,11 +71,13 @@ deriv-replica/src/
 deriv-replica/server/
   cryptoOptionsRoute.js           Deribit chain + DVOL proxy
   cryptoCandlesRoute.js           OKX candles proxy
-  marketOptionsRoute.js           CBOE chain proxy and compactor
-  marketCandlesRoute.js           Yahoo candles proxy (1H -> 4H)
+  cryptoOrderflowRoute.js         Deribit option trade-tape proxy
+  marketOptionsRoute.js           CBOE chain proxy and compactor (research)
+  marketCandlesRoute.js           Yahoo candles proxy (research)
 api/crypto/
   options.js                      Vercel wrapper
   candles.js                      Vercel wrapper
+  orderflow.js                    Vercel wrapper
 api/markets/
   options.js                      CBOE Vercel wrapper
   candles.js                      Yahoo Vercel wrapper
@@ -106,22 +108,21 @@ the documented intervals; they do not expose arbitrary URLs.
   `get_instruments`, `get_book_summary_by_currency` and 1000 daily DVOL rows.
 - `/api/crypto/candles?currency=BTC|ETH&bar=1H&limit=300` returns OKX public
   candles and falls back to Coinbase Exchange candles when OKX is unavailable.
-- `/api/markets/options?symbol=SPY|SPX|AAPL|...` fetches the CBOE delayed
-  chain, trims it to 0.2–60 days and returns compact rows. The allow-list is
-  `marketCatalog.js`; index ids map to CBOE roots such as `SPX -> _SPX`.
-- `/api/markets/candles?symbol=SPY&bar=15m&limit=300` returns Yahoo chart
-  candles. 4H is aggregated from 1H. The proxy retries the second Yahoo host.
+- `/api/crypto/orderflow?currency=BTC|ETH` returns the latest 1,000 public
+  option prints: instrument, taker direction, amount, price, index price, IV
+  and timestamp.
+- `/api/markets/options?symbol=SPY|SPX|AAPL|...` and
+  `/api/markets/candles?...` remain available as research adapters but are not
+  mounted by the crypto desk.
 
 Deribit premiums are quoted in the base coin. `optionsProvider.buildOptionChain`
 converts every premium to USD with the exchange's `underlying_price`. The
 `dvol` rows are `[ts, open, high, low, close]` in volatility points; the model
 normalizes them to decimals before ranking.
 
-CBOE premiums are quoted per share. `cboeChain.js` keeps the quote per share
-and tags each row with `multiplier: 100`; `optionsMath.analyzeStrategy` and the
-structure builder scale premium, payoff and max loss to one contract. Equity
-and index structures are therefore reported per 100-share contract. CBOE IV is
-already a decimal fraction and is not divided by 100.
+The CBOE research adapter keeps quotes per share and tags rows with
+`multiplier: 100`; the shared math still scales those structures per contract.
+The live crypto desk does not use that path.
 
 No value is invented. Missing DVOL, missing candles or a short history produces
 `null` fields and a visible limitation.
@@ -187,14 +188,19 @@ negative, then reports:
 
 The read is explicitly an estimate: venues do not publish a dealer tape.
 The UI labels it "estimated" and the limitations list says a large print can
-invalidate the map. For CBOE rows the gamma notional includes the 100-share
-contract multiplier.
+invalidate the map.
+
+`orderflow.js` is the precise tape layer. It parses the public Deribit option
+trades, converts each print to USD with its index price, joins chain delta by
+instrument name, and aggregates net premium, buy/sell premium, net USD delta,
+put/call premium, sweeps, largest prints and flow by strike. The ORDER FLOW tab
+shows the tape. It is real prints, but it is not dealer inventory: a taker buy
+is not proof a dealer sold, and large prints can be rolls, spreads or hedges.
 
 Small-TF mode uses the selected chart interval for `marketRead` while keeping
 the 168 hourly bars for RV7. It defaults to `15m` and the nearest listed expiry
-in the 0.4–5 day window (about 3 days on CBOE weekly options). It is designed
-for a few setups per day, not for 5-minute options: listed venues do not offer
-them. The expiry, gamma-per-1%
+in the 0.4–5 day window. It is designed for a few setups per day, not for
+5-minute options: listed venues do not offer them. The expiry, gamma-per-1%
 move, theta-per-hour, expected horizon move, breakeven distance and time stop
 are shown in the Small-TF panel.
 
@@ -229,6 +235,8 @@ Node suites:
 - `tests/optionsQuant.test.mjs` — BSM parity/IV, DVOL ranking, market read,
   sell-only structures, hard filters, sizing, stress, full analysis, dealer
   flow and Small-TF expiry selection.
+- `tests/orderflow.test.mjs` — instrument parsing, USD premium conversion,
+  chain-delta joining, signed net delta, bias and route allow-list.
 - Existing suites for legacy modules remain green.
 
 Python:
@@ -245,16 +253,16 @@ Run `npm test`, `npm run build` and `npm run test:quant` before pushing.
 ## Deployment
 
 `vercel.json` runs `scripts/build-site.sh`, builds `deriv-replica` and writes
-`public_out/`. `api/crypto/options.js` and `api/crypto/candles.js` are Vercel
+`public_out/`. `api/crypto/options.js`, `api/crypto/candles.js` and
+`api/crypto/orderflow.js` are Vercel
 wrappers around the same server handlers. Only `master` produces Production.
 `node_modules/`, `dist/` and `public_out/` are ignored.
 
 ## Limitations
 
-- CBOE quotes are delayed; the crypto chain is live but non-crypto chains can lag.
-- CBOE non-crypto coverage is a curated 40-market catalogue, not every listed root.
-- DVOL is a 30-day index; contract IV comes from the option mark. Non-crypto
-  markets have no DVOL history, so IV rank/percentile stay unavailable.
+- The public Deribit tape is taker flow, not dealer inventory.
+- The tape window is recent prints, not the whole session.
+- DVOL is a 30-day index; contract IV comes from the option mark.
 - Macro-event risk is a manual confirmation, not a live calendar.
 - POP and EV are lognormal model estimates, not guarantees.
 - Crypto can gap; a defined-risk structure can still lose its full width.

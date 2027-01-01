@@ -3,6 +3,7 @@ import { fetchOptionChain } from './optionsProvider.js';
 import { fetchMarketCandles } from './cryptoCandles.js';
 import { marketById } from './marketCatalog.js';
 import { analyzeSellOpportunities } from './optionsQuant.js';
+import { fetchCryptoOrderflow, analyzeOrderFlow } from './orderflow.js';
 
 const STORE_KEY = 'apex_options_terminal_v2';
 
@@ -17,7 +18,7 @@ function readPrefs() {
 export function useOptionsTerminal() {
   const prefs = React.useMemo(readPrefs, []);
   const initialMicro = prefs.micro !== false;
-  const initialMarket = marketById(prefs.currency)?.id || 'BTC';
+  const initialMarket = marketById(prefs.currency)?.source === 'deribit' ? marketById(prefs.currency).id : 'BTC';
   const [currency, setCurrency] = React.useState(initialMarket);
   const [timeframe, setTimeframe] = React.useState(initialMicro && prefs.timeframe === '1D' ? '15m' : prefs.timeframe || '15m');
   const [micro, setMicro] = React.useState(initialMicro);
@@ -35,6 +36,7 @@ export function useOptionsTerminal() {
     chain: [],
     spot: null,
     dvol: [],
+    trades: [],
     candles: [],
     modelCandles: [],
     dailyCandles: [],
@@ -70,11 +72,12 @@ export function useOptionsTerminal() {
       error: null,
     }));
     try {
-      const [chain, candles, modelCandles, daily] = await Promise.all([
+      const [chain, candles, modelCandles, daily, tape] = await Promise.all([
         fetchOptionChain(currency, { signal: controller.signal }),
         fetchMarketCandles(currency, timeframe, { signal: controller.signal, limit: 300 }),
         fetchMarketCandles(currency, '1H', { signal: controller.signal, limit: 300 }),
         fetchMarketCandles(currency, '1D', { signal: controller.signal, limit: 120 }).catch(() => []),
+        fetchCryptoOrderflow(currency, { signal: controller.signal }).catch(() => null),
       ]);
       if (!mountedRef.current || controller.signal.aborted) return;
       setState({
@@ -82,6 +85,7 @@ export function useOptionsTerminal() {
         chain: chain.rows,
         spot: chain.spot,
         dvol: chain.dvol || [],
+        trades: tape?.trades || [],
         candles,
         modelCandles,
         dailyCandles: daily,
@@ -103,7 +107,7 @@ export function useOptionsTerminal() {
   }, [currency, timeframe, micro]);
 
   React.useEffect(() => {
-    setState({ phase: 'loading', chain: [], spot: null, dvol: [], candles: [], modelCandles: [], dailyCandles: [], error: null, updatedAt: 0 });
+    setState({ phase: 'loading', chain: [], spot: null, dvol: [], trades: [], candles: [], modelCandles: [], dailyCandles: [], error: null, updatedAt: 0 });
     load();
     const timer = setInterval(load, 20000);
     return () => {
@@ -129,6 +133,13 @@ export function useOptionsTerminal() {
     micro,
   }), [state.chain, state.spot, state.updatedAt, state.modelCandles, state.candles, state.dailyCandles, state.dvol, expiry, cashSecured, covered, eventChecked, riskBudget, timeframe, micro]);
 
+  const orderflow = React.useMemo(() => analyzeOrderFlow({
+    trades: state.trades,
+    chain: state.chain,
+    spot: state.spot,
+    now: state.updatedAt || Date.now(),
+  }), [state.trades, state.chain, state.spot, state.updatedAt]);
+
   const selectedExpiry = expiry && signal?.summary?.expiries?.some(row => row.expiry === expiry)
     ? expiry
     : signal?.expiry || signal?.summary?.defaultExpiry || null;
@@ -153,6 +164,7 @@ export function useOptionsTerminal() {
     riskBudget,
     setRiskBudget,
     signal,
+    orderflow,
     refresh: load,
   };
 }

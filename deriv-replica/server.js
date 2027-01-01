@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { handleCryptoOptionsRequest } from './server/cryptoOptionsRoute.js';
 import { handleCryptoCandlesRequest } from './server/cryptoCandlesRoute.js';
+import { handleCryptoOrderflowRequest } from './server/cryptoOrderflowRoute.js';
 import { handleMarketOptionsRequest } from './server/marketOptionsRoute.js';
 import { handleMarketCandlesRequest } from './server/marketCandlesRoute.js';
 
@@ -17,6 +18,7 @@ async function createApp() {
 
   app.get('/api/crypto/options', handleCryptoOptionsRequest);
   app.get('/api/crypto/candles', handleCryptoCandlesRequest);
+  app.get('/api/crypto/orderflow', handleCryptoOrderflowRequest);
   app.get('/api/markets/options', handleMarketOptionsRequest);
   app.get('/api/markets/candles', handleMarketCandlesRequest);
 
