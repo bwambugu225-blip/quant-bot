@@ -98,6 +98,12 @@ src/
     crypto/model.js      ORACLE maths: trend, momentum, vol, dealer, levels, reversal
     crypto/useCryptoDesk.js React wiring, scan cadence and dealer sweep
     crypto/CryptoDesk.jsx  the read-only crypto desk
+    crypto/sniper.js     future-strike spot plans and signal replay
+    crypto/SniperDesk.jsx sniper card, alerts and replay chart
+    crypto/optionsMath.js Black-Scholes, greeks, IV, payoff and POP maths
+    crypto/optionsProvider.js Deribit chain parser and USD conversion
+    crypto/useOptions.js options chain wiring and expiry selection
+    crypto/OptionsDesk.jsx the defined-risk options lab
     crypto/crypto.css    the crypto-only neon theme
 ```
 
@@ -388,6 +394,38 @@ likely to continue or mean-revert, and which dealer flow is trapped.
   guard, long/short squeezes, compression, the price-proxy fallback, partial
   dealer data, the volume profile, ranking and breadth, and the statistical
   helpers.
+
+## Options Lab (`src/platform/crypto/options*`)
+
+The crypto workspace defaults to **OPTIONS**; **SPOT** keeps the 30-major
+ORACLE desk. The options lab is read-only and covers BTC and ETH, the two
+Deribit option chains with real liquidity.
+
+- `optionsProvider.js` fetches `/api/crypto/options?currency=BTC|ETH`.
+  `server/cryptoOptionsRoute.js` is the strict allow-list proxy and
+  `api/crypto/options.js` is the Vercel function. Deribit quotes premiums in
+  the base coin, so the adapter converts every mark to USD with the chain's
+  underlying price.
+- `optionsMath.js` is deterministic: Black-Scholes price and greeks, bisection
+  implied volatility, annualised realised volatility, a lognormal terminal
+  distribution, payoff/breakeven/max-profit/max-loss analysis, POP and EV.
+- `summarizeChain` groups expiries, finds ATM IV, 25-delta skew, term structure,
+  open interest and the default liquid expiry.
+- `buildVolatilityStrategies` compares ATM IV with a 7-day realised-vol
+  estimate. Model volatility is `75% RV + 25% IV`; the vol-risk premium is
+  `IV - model`. Positive VRP above 5 pp is `SELL PREMIUM`; below -5 pp is
+  `BUY PREMIUM`; otherwise `STAND ASIDE` and no trade is recommended.
+- Structures are always defined-risk: iron condor, long straddle, bull call
+  spread and bear put spread. Only the family aligned with the verdict can
+  qualify. Short-vol needs POP >= 60%, score >= 65, edge >= 5% and reward/risk
+  >= 0.30; long-vol needs POP >= 40%, score >= 60 and edge >= 8%. The desk
+  never recommends a directional spread, a naked option or leverage.
+- `OptionsDesk.jsx` renders the verdict, the best structure, the strategy board,
+  the IV smile, the expiry term structure and the selected chain. `SYNC`
+  refreshes; the hook polls every 30s. `tests/options.test.mjs` covers
+  put-call parity, greek signs, IV round-trips, realised vol, payoff maths,
+  chain summary, Deribit parsing, the vol-regime gates and the proxy
+  allow-list.
 
 ## APEX Pro all-market scanner
 

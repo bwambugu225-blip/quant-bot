@@ -2,6 +2,7 @@ import React from 'react';
 import { fmtCompact, fmtPct, fmtPrice, pctClass } from '../format.js';
 import { useCryptoDesk } from './useCryptoDesk.js';
 import { AlertsPanel, SniperCard, SniperTrack } from './SniperDesk.jsx';
+import OptionsDesk from './OptionsDesk.jsx';
 import './crypto.css';
 
 const LEVEL_LABEL = {
@@ -482,7 +483,14 @@ export default function CryptoDesk({ onOpenCharts }) {
   const [query, setQuery] = React.useState('');
   const [sort, setSort] = React.useState('rank');
   const [alertsOpen, setAlertsOpen] = React.useState(false);
+  const [workspace, setWorkspace] = React.useState(() => {
+    try { return localStorage.getItem('apex_crypto_workspace_v1') === 'spot' ? 'spot' : 'options'; } catch { return 'options'; }
+  });
   const unreadAlerts = desk.alerts.filter(alert => !alert.read).length;
+
+  React.useEffect(() => {
+    try { localStorage.setItem('apex_crypto_workspace_v1', workspace); } catch { /* storage can be blocked */ }
+  }, [workspace]);
 
   const rows = React.useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -522,6 +530,11 @@ export default function CryptoDesk({ onOpenCharts }) {
           <button type="button" className="is-active">CRYPTO</button>
         </div>
 
+        <div className="crypto-mode crypto-mode--sub" role="group" aria-label="Crypto workspace">
+          <button type="button" className={workspace === 'options' ? 'is-active' : ''} onClick={() => setWorkspace('options')}>OPTIONS</button>
+          <button type="button" className={workspace === 'spot' ? 'is-active' : ''} onClick={() => setWorkspace('spot')}>SPOT</button>
+        </div>
+
         <div className="crypto-top__pulse">
           <span><em>BTC</em> {desk.btc?.price != null ? money(desk.btc.price) : '—'}</span>
           <span><em>BREADTH</em> {desk.breadth ? `${desk.breadth.bullish}L / ${desk.breadth.bearish}S` : '—'}</span>
@@ -530,40 +543,47 @@ export default function CryptoDesk({ onOpenCharts }) {
         </div>
 
         <div className="crypto-top__actions">
-          <button
-            type="button"
-            className={`oracle-bell ${unreadAlerts ? 'has-unread' : ''}`}
-            onClick={() => { setAlertsOpen(open => !open); desk.markAlertsRead(); }}
-            aria-label="Sniper alerts"
-          >
-            ALERTS
-            {unreadAlerts ? <span>{unreadAlerts}</span> : null}
-          </button>
-          {alertsOpen ? (
-            <AlertsPanel
-              alerts={desk.alerts}
-              notificationsEnabled={desk.notificationsEnabled}
-              notificationsSupported={desk.notificationsSupported}
-              onEnableNotifications={desk.enableNotifications}
-              onSelect={desk.select}
-              onClear={desk.clearAlerts}
-              onClose={() => setAlertsOpen(false)}
-            />
+          {workspace === 'spot' ? (
+            <>
+              <button
+                type="button"
+                className={`oracle-bell ${unreadAlerts ? 'has-unread' : ''}`}
+                onClick={() => { setAlertsOpen(open => !open); desk.markAlertsRead(); }}
+                aria-label="Sniper alerts"
+              >
+                ALERTS
+                {unreadAlerts ? <span>{unreadAlerts}</span> : null}
+              </button>
+              {alertsOpen ? (
+                <AlertsPanel
+                  alerts={desk.alerts}
+                  notificationsEnabled={desk.notificationsEnabled}
+                  notificationsSupported={desk.notificationsSupported}
+                  onEnableNotifications={desk.enableNotifications}
+                  onSelect={desk.select}
+                  onClear={desk.clearAlerts}
+                  onClose={() => setAlertsOpen(false)}
+                />
+              ) : null}
+              <label className="crypto-auto">
+                <input type="checkbox" checked={desk.auto} onChange={event => desk.setAuto(event.target.checked)} />
+                AUTO
+              </label>
+              <button type="button" className="oracle-btn oracle-btn--ghost" onClick={() => desk.refresh({ deep: true })} disabled={desk.phase === 'loading'}>
+                SYNC
+              </button>
+              <button type="button" className="oracle-btn oracle-btn--ghost" onClick={() => desk.deepScan()} disabled={desk.deepScanning}>
+                {desk.deepScanning ? `DEALER ${desk.deepProgress.done}/${desk.deepProgress.total}` : 'DEEP SCAN'}
+              </button>
+            </>
           ) : null}
-          <label className="crypto-auto">
-            <input type="checkbox" checked={desk.auto} onChange={event => desk.setAuto(event.target.checked)} />
-            AUTO
-          </label>
-          <button type="button" className="oracle-btn oracle-btn--ghost" onClick={() => desk.refresh({ deep: true })} disabled={desk.phase === 'loading'}>
-            SYNC
-          </button>
-          <button type="button" className="oracle-btn oracle-btn--ghost" onClick={() => desk.deepScan()} disabled={desk.deepScanning}>
-            {desk.deepScanning ? `DEALER ${desk.deepProgress.done}/${desk.deepProgress.total}` : 'DEEP SCAN'}
-          </button>
-          <span className="crypto-top__clock">{timeAgo(desk.lastUpdate)}</span>
+          <span className="crypto-top__clock">{workspace === 'spot' ? timeAgo(desk.lastUpdate) : 'OPTIONS LAB'}</span>
         </div>
       </header>
 
+      {workspace === 'options' ? (
+        <OptionsDesk bundles={desk.bundles} />
+      ) : (
       <div className="crypto-body">
         <aside className="oracle-matrix">
           <div className="oracle-matrix__head">
@@ -696,8 +716,10 @@ export default function CryptoDesk({ onOpenCharts }) {
         </aside>
       </div>
 
+      )}
+
       <footer className="crypto-foot">
-        <span>ORACLE · dealer-flow maths on 30 crypto majors · data OKX public REST with Coinbase fallback</span>
+        <span>{workspace === 'options' ? 'OPTIONS LAB · Deribit public chain · Black-Scholes · no orders' : 'ORACLE · dealer-flow maths on 30 crypto majors · data OKX public REST with Coinbase fallback'}</span>
         <span>No broker. No orders. Analysis only. Crypto can gap and lose value.</span>
       </footer>
     </div>
