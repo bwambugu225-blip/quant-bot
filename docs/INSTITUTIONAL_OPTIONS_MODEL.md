@@ -24,14 +24,20 @@ Hard rules:
 
 | Input | Source | Use |
 | --- | --- | --- |
-| Spot and OHLCV | OKX public candles, Coinbase fallback | trend, realized volatility, chart |
-| Option chain | Deribit public `get_instruments` + `get_book_summary_by_currency` | strikes, mids, IV, OI, volume |
-| DVOL history | Deribit `get_volatility_index_data` | IV rank, IV percentile |
-| Rates | 0 for crypto option marks | conservative; disclosed |
+| Crypto spot and OHLCV | OKX public candles, Coinbase fallback | trend, realized volatility, chart |
+| Non-crypto OHLCV | Yahoo chart API through the same-origin proxy | trend, realized volatility, chart |
+| Crypto option chain | Deribit public `get_instruments` + `get_book_summary_by_currency` | strikes, mids, IV, OI, volume |
+| Non-crypto option chain | CBOE delayed quote files through the proxy | strikes, mids, IV, OI, volume |
+| DVOL history | Deribit `get_volatility_index_data` | IV rank, IV percentile (crypto only) |
+| Rates | 0 for option marks | conservative; disclosed |
 
 Deribit quotes premiums in the base coin. Every premium is converted to USD
 using the chain's underlying price before any strategy math. The conversion is
-not a quote; it is the exchange's own `underlying_price` mark.
+not a quote; it is the exchange's own `underlying_price` mark. CBOE quotes
+premiums per share; the model tags those rows with a 100-share multiplier and
+reports every structure per contract. CBOE IV is a decimal fraction and is not
+divided by 100. Non-crypto markets have no DVOL history, so IV rank and
+percentile remain unavailable and are disclosed as a limitation.
 
 ## 3. Pricing and Greeks
 
@@ -274,10 +280,11 @@ annualized), max drawdown, return on risk and tail loss.
 
 The live terminal has an optional **Small TF** mode for a few setups per day.
 It uses the selected chart interval (5m, 15m, 1H or 4H) for the structure read
-and the nearest listed daily expiry, normally 0.7–2.7 days on Deribit. Deribit
-does not list 5-minute options, so the model does not pretend it can.
+and the nearest listed expiry in the 0.4–5 day window (about 3 days on CBOE
+weekly options). Listed venues do not offer 5-minute options, so the model does
+not pretend it can.
 
-The mode tightens the gates: expiry ≤ 2.5 days, short delta ≤ 0.30, gamma
+The mode tightens the gates: expiry ≤ 5 days, short delta ≤ 0.30, gamma
 ≤ 35% of premium per 1% move, POP ≥ 65%, and a forced-move score ≥ 55 with a
 non-`RANGE` dealer bias. Position size is capped at five contracts.
 
@@ -297,9 +304,11 @@ guarantee.
 
 ## 12. Limitations
 
-- Only BTC and ETH have liquid Deribit option chains. The other 28 majors do
-  not have a usable listed option surface.
-- DVOL is a 30-day index; it is not the IV of every expiry.
+- CBOE quotes are delayed; non-crypto chains can lag the live tape.
+- The CBOE coverage is a curated 40-market catalogue, not every listed root.
+- DVOL is a 30-day index; it is not the IV of every expiry. Non-crypto markets
+  have no DVOL history, so IV rank/percentile stay unavailable.
+- Equity and index premiums are reported per 100-share contract.
 - The backtest is a model replication, not a historical quote replay.
 - Macro-event risk is a manual confirmation, not a live economic calendar.
 - The model does not execute orders, hold keys, or assume fills.

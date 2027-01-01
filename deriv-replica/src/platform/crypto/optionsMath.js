@@ -128,14 +128,14 @@ export function expectedMove(spot, sigma, T) {
   return spot * sigma * Math.sqrt(T);
 }
 
-export function strategyPayoff(legs = [], terminalPrice) {
+export function strategyPayoff(legs = [], terminalPrice, multiplier = 1) {
   return legs.reduce((sum, leg) => {
     const value = intrinsic(leg.type, terminalPrice, leg.strike);
-    return sum + (leg.qty || 0) * value;
+    return sum + (leg.qty || 0) * value * (leg.multiplier || multiplier);
   }, 0);
 }
 
-function strategyExtrema(legs, netPremium, spot) {
+function strategyExtrema(legs, netPremium, spot, multiplier = 1) {
   const candidates = [0, spot * 0.01, spot * 0.1, spot * 0.5, spot, spot * 2, spot * 10, spot * 20];
   const strikes = legs.map(leg => leg.strike).filter(Number.isFinite);
   for (const strike of strikes) {
@@ -144,7 +144,7 @@ function strategyExtrema(legs, netPremium, spot) {
   let maxProfit = -Infinity;
   let maxLoss = Infinity;
   for (const terminal of candidates) {
-    const profit = strategyPayoff(legs, terminal) - netPremium;
+    const profit = strategyPayoff(legs, terminal, multiplier) - netPremium;
     maxProfit = Math.max(maxProfit, profit);
     maxLoss = Math.min(maxLoss, profit);
   }
@@ -177,16 +177,19 @@ export function analyzeStrategy({
   r = 0,
   points = 401,
   fairSigma = sigma,
+  multiplier = 1,
 }) {
   if (!legs.length || !(S > 0) || !(sigma > 0) || !(T > 0)) return null;
-  const netPremium = legs.reduce((sum, leg) => sum + (leg.qty || 0) * (leg.premium || 0), 0);
+  const netPremium = legs.reduce((sum, leg) => (
+    sum + (leg.qty || 0) * (leg.premium || 0) * (leg.multiplier || multiplier)
+  ), 0);
   const modelNetPremium = legs.reduce((sum, leg) => {
     const fair = Number.isFinite(leg.fairPremium)
       ? leg.fairPremium
       : blackScholes({ type: leg.type, S, K: leg.strike, T, r, sigma: fairSigma }).price;
-    return sum + (leg.qty || 0) * fair;
+    return sum + (leg.qty || 0) * fair * (leg.multiplier || multiplier);
   }, 0);
-  const { maxProfit, maxLoss } = strategyExtrema(legs, netPremium, S);
+  const { maxProfit, maxLoss } = strategyExtrema(legs, netPremium, S, multiplier);
   const sd = sigma * Math.sqrt(T);
   const lower = Math.max(S * 0.01, S * Math.exp(-6 * sd));
   const upper = Math.min(S * 20, S * Math.exp(6 * sd));
@@ -202,7 +205,7 @@ export function analyzeStrategy({
       ? Math.exp(-0.5 * (((Math.log(st) - mu) / sd) ** 2)) / (st * sd * SQRT_2PI)
       : 0;
     const mass = density * step;
-    const profit = strategyPayoff(legs, st) - netPremium;
+    const profit = strategyPayoff(legs, st, multiplier) - netPremium;
     probability += mass;
     expectedProfit += profit * mass;
     if (profit > 0) profitableProbability += mass;

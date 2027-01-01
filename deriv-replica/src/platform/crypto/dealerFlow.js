@@ -1,6 +1,6 @@
 // Estimated dealer gamma / forced-move read from the listed option chain.
 //
-// Deribit does not publish dealer positioning. This module estimates it from
+// Venues do not publish dealer positioning. This module estimates it from
 // open interest and Black-Scholes gamma, using the common convention that call
 // open interest is positive gamma and put open interest is negative gamma.
 // Treat every level as a probabilistic pressure map, not a promise.
@@ -91,7 +91,7 @@ export function dealerFlow({
   maxDte = null,
 } = {}) {
   if (!(spot > 0)) return null;
-  const horizonDays = maxDte ?? (micro ? 3 : 14);
+  const horizonDays = maxDte ?? (micro ? 6 : 14);
   const options = (chain || []).filter(option => {
     if (!option || !(option.strike > 0) || !(option.mid > 0) || !(option.iv > 0)) return false;
     if (!(option.expiry > now)) return false;

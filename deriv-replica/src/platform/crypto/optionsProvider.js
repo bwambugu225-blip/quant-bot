@@ -1,10 +1,11 @@
-// Deribit public option-chain adapter.
+// Option-chain adapter for Deribit and CBOE.
 //
 // Deribit quotes option premiums in the base coin (BTC or ETH). The desk
 // converts them to USD with the chain's underlying price so every strategy,
 // max-loss and expected-value figure is in the same unit as the spot book.
 
 import { blackScholes, impliedVolatility } from './optionsMath.js';
+import { marketById, MARKETS } from './marketCatalog.js';
 
 const REQUEST_TIMEOUT = 12000;
 const cache = new Map();
@@ -154,16 +155,64 @@ async function fetchJson(url, { signal } = {}) {
   }
 }
 
-export async function fetchOptionChain(currency = 'BTC', { signal } = {}) {
-  const key = `options:${currency}`;
+export function buildChainFromRows(rows, now = Date.now(), spotOverride = null) {
+  const out = [];
+  for (const row of rows) {
+    const T = (row.expiry - now) / (365 * 86400000);
+    if (!(T > 0) || !(row.mid > 0) || !(row.iv > 0)) continue;
+    const spot = spotOverride || row.spot;
+    if (!(spot > 0)) continue;
+    const greeks = blackScholes({
+      type: row.type,
+      S: spot,
+      K: row.strike,
+      T,
+      r: 0,
+      sigma: row.iv,
+    });
+    out.push({
+      ...row,
+      dte: T * 365,
+      spot,
+      mark: row.mid,
+      spreadPct: row.mid > 0 ? Math.max(0, (row.ask - row.bid) / row.mid) : null,
+      delta: greeks.delta,
+      gamma: greeks.gamma,
+      vega: greeks.vega,
+      theta: greeks.theta,
+      rho: greeks.rho,
+      multiplier: row.multiplier || 1,
+    });
+  }
+  out.sort((a, b) => a.expiry - b.expiry || a.strike - b.strike || a.type.localeCompare(b.type));
+  const spot = spotOverride || (out.length
+    ? out.map(row => row.spot).sort((a, b) => a - b)[Math.floor(out.length / 2)]
+    : null);
+  return { rows: out, spot, updatedAt: now };
+}
+
+export async function fetchOptionChain(marketId = 'BTC', { signal } = {}) {
+  const market = marketById(marketId);
+  if (!market) throw new Error(`Unknown option market ${marketId}`);
+  const key = `options:${market.id}`;
   const cached = readCache(key);
   if (cached) return cached;
-  const json = await fetchJson(`/api/crypto/options?currency=${encodeURIComponent(currency)}`, { signal });
-  const instruments = parseOptionInstruments({ result: json.instruments });
-  const books = parseOptionBooks({ result: json.books });
-  const chain = buildOptionChain({ instruments, books }, json.ts || Date.now());
-  chain.dvol = Array.isArray(json.dvol) ? json.dvol : [];
+  if (market.source === 'deribit') {
+    const json = await fetchJson(`/api/crypto/options?currency=${encodeURIComponent(market.id)}`, { signal });
+    const instruments = parseOptionInstruments({ result: json.instruments });
+    const books = parseOptionBooks({ result: json.books });
+    const chain = buildOptionChain({ instruments, books }, json.ts || Date.now());
+    chain.dvol = Array.isArray(json.dvol) ? json.dvol : [];
+    chain.market = market;
+    return writeCache(key, chain, 20000);
+  }
+  const json = await fetchJson(`/api/markets/options?symbol=${encodeURIComponent(market.id)}`, { signal });
+  const chain = buildChainFromRows(json.options || [], json.ts || Date.now(), json.spot);
+  chain.dvol = [];
+  chain.iv30 = json.iv30 ?? null;
+  chain.securityType = json.securityType ?? null;
+  chain.market = market;
   return writeCache(key, chain, 20000);
 }
 
-export const OPTION_CURRENCIES = ['BTC', 'ETH'];
+export const OPTION_CURRENCIES = MARKETS.map(market => market.id);

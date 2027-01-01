@@ -1,4 +1,4 @@
-// Sell-only institutional options engine for BTC and ETH.
+// Sell-only institutional options engine for listed crypto and non-crypto chains.
 //
 // The Python package in /quant is the research reference. This module is the
 // deterministic browser port used by the live terminal: same formulas, same
@@ -239,19 +239,21 @@ function leg(option, qty, modelSigma) {
     openInterest: option.openInterest,
     volume: option.volume,
     spreadPct: option.spreadPct,
+    multiplier: option.multiplier || 1,
     modelSigma,
   };
 }
 
-function tradingCosts(legs, spot) {
+function tradingCosts(legs, spot, multiplier = 1) {
   return legs.reduce((sum, item) => {
-    const fee = Math.min(0.0003 * spot, 0.125 * item.premium);
-    const slippage = 0.001 * item.premium;
+    const scale = item.multiplier || multiplier;
+    const fee = Math.min(0.0003 * spot, 0.125 * item.premium) * scale;
+    const slippage = 0.001 * item.premium * scale;
     return sum + Math.abs(item.qty) * (fee + slippage);
   }, 0);
 }
 
-function sellStructure({ label, kind, legs, spot, T, modelSigma, shortOptions, width, cashSecured, covered }) {
+function sellStructure({ label, kind, legs, spot, T, modelSigma, shortOptions, width, cashSecured, covered, multiplier = 1 }) {
   const filtered = legs.filter(Boolean);
   if (filtered.length < 1) return null;
   const result = analyzeStrategy({
@@ -260,27 +262,29 @@ function sellStructure({ label, kind, legs, spot, T, modelSigma, shortOptions, w
     sigma: modelSigma,
     T,
     fairSigma: modelSigma,
+    multiplier,
   });
   if (!result) return null;
   const credit = -result.netPremium;
   if (!(credit > 0)) return null;
-  const fees = tradingCosts(filtered, spot);
+  const fees = tradingCosts(filtered, spot, multiplier);
   const ev = result.ev - fees;
+  const widthUsd = width * multiplier;
   let maxProfit = credit - fees;
-  let maxLoss = -(width - credit + fees);
+  let maxLoss = -(widthUsd - credit + fees);
   if (kind === 'cash_put') {
     maxProfit = credit - fees;
-    maxLoss = -(shortOptions[0].strike - credit + fees);
+    maxLoss = -(shortOptions[0].strike * multiplier - credit + fees);
   } else if (kind === 'covered_call') {
     maxProfit = credit - fees;
-    maxLoss = -(spot - credit + fees);
+    maxLoss = -(spot * multiplier - credit + fees);
   }
   const definedRisk = ['bull_put', 'bear_call', 'iron_condor', 'cash_put', 'covered_call'].includes(kind);
   const collateral = kind === 'cash_put'
-    ? Math.max(0, shortOptions[0].strike - credit + fees)
+    ? Math.max(0, shortOptions[0].strike * multiplier - credit + fees)
     : kind === 'covered_call'
-      ? spot
-      : Math.max(0, width - credit + fees);
+      ? spot * multiplier
+      : Math.max(0, widthUsd - credit + fees);
   return {
     label,
     kind,
@@ -289,7 +293,8 @@ function sellStructure({ label, kind, legs, spot, T, modelSigma, shortOptions, w
     credit,
     maxProfit,
     maxLoss,
-    width,
+    width: widthUsd,
+    multiplier,
     collateral,
     definedRisk,
     cashSecured,
@@ -308,6 +313,7 @@ function sellStructure({ label, kind, legs, spot, T, modelSigma, shortOptions, w
 export function buildSellStructures({ chain, spot, now, expiry, modelSigma, cashSecured = true, covered = false }) {
   const options = chain.filter(option => option.expiry === expiry && option.mid > 0 && option.iv > 0);
   if (options.length < 4 || !(spot > 0) || !(modelSigma > 0)) return [];
+  const multiplier = Math.max(1, ...options.map(option => option.multiplier || 1));
   const T = Math.max((expiry - now) / 86400000 / DAYS_PER_YEAR, 1e-8);
   const shortPut = pick(options, 'put', -0.25);
   const longPut = pick(options, 'put', -0.10);
@@ -328,6 +334,7 @@ export function buildSellStructures({ chain, spot, now, expiry, modelSigma, cash
       width: putWidth,
       cashSecured,
       covered,
+      multiplier,
     });
     if (built) structures.push(built);
   }
@@ -343,6 +350,7 @@ export function buildSellStructures({ chain, spot, now, expiry, modelSigma, cash
       width: callWidth,
       cashSecured,
       covered,
+      multiplier,
     });
     if (built) structures.push(built);
   }
@@ -363,6 +371,7 @@ export function buildSellStructures({ chain, spot, now, expiry, modelSigma, cash
       width: Math.max(putWidth, callWidth),
       cashSecured,
       covered,
+      multiplier,
     });
     if (built) structures.push(built);
   }
@@ -378,6 +387,7 @@ export function buildSellStructures({ chain, spot, now, expiry, modelSigma, cash
       width: shortPut.strike,
       cashSecured,
       covered,
+      multiplier,
     });
     if (built) structures.push(built);
   }
@@ -393,6 +403,7 @@ export function buildSellStructures({ chain, spot, now, expiry, modelSigma, cash
       width: spot,
       cashSecured,
       covered,
+      multiplier,
     });
     if (built) structures.push(built);
   }
@@ -488,7 +499,7 @@ export function scoreSellStructure(structure, vol, market, { dte, eventChecked =
   if (structure.kind === 'cash_put' && !structure.cashSecured) hardFilters.push('Cash securing not confirmed');
   if (structure.kind === 'covered_call' && !structure.covered) hardFilters.push('Call coverage not confirmed');
   if (micro) {
-    if (dte > 2.5) hardFilters.push('Small-TF mode requires expiry within 2.5 days');
+    if (dte > 5) hardFilters.push('Small-TF mode requires expiry within 5 days');
     if (delta > 0.30) hardFilters.push('Small-TF short delta above 0.30');
     if (gamma1Pct > 0.35) hardFilters.push('Small-TF gamma above 35% of premium per 1% move');
     if (flow && flow.score < 55) hardFilters.push('Forced-move score below 55');
@@ -519,7 +530,7 @@ export function scoreSellStructure(structure, vol, market, { dte, eventChecked =
 }
 
 export function stressStructure(structure, spot, T, modelSigma) {
-  const entry = structure.legs.reduce((sum, item) => sum + item.qty * item.premium, 0);
+  const entry = structure.legs.reduce((sum, item) => sum + item.qty * item.premium * (item.multiplier || structure.multiplier || 1), 0);
   const rows = [];
   for (const spotShock of [-0.05, -0.02, -0.01, 0.01, 0.02, 0.05]) {
     for (const ivShock of [-0.10, -0.05, 0, 0.05, 0.10]) {
@@ -529,7 +540,7 @@ export function stressStructure(structure, spot, T, modelSigma) {
         K: item.strike,
         T,
         sigma: Math.max(0.01, (item.iv || modelSigma) + ivShock),
-      }).price, 0);
+      }).price * (item.multiplier || structure.multiplier || 1), 0);
       rows.push({ spotShock, ivShock, pnl: value - entry });
     }
   }
@@ -541,7 +552,7 @@ export function stressStructure(structure, spot, T, modelSigma) {
       K: item.strike,
       T: remaining,
       sigma: item.iv || modelSigma,
-    }).price, 0);
+    }).price * (item.multiplier || structure.multiplier || 1), 0);
     rows.push({ spotShock: 0, ivShock: 0, days, pnl: value - entry });
   }
   return rows;
@@ -573,12 +584,13 @@ export function portfolioGreeks(structure, spot, T, modelSigma, contracts = 1) {
       T,
       sigma: item.iv || modelSigma,
     });
+    const scale = item.multiplier || structure.multiplier || 1;
     return {
-      delta: totals.delta + item.qty * g.delta * contracts,
-      gamma: totals.gamma + item.qty * g.gamma * contracts,
-      vega: totals.vega + item.qty * g.vega * contracts,
-      theta: totals.theta + item.qty * g.theta * contracts,
-      rho: totals.rho + item.qty * g.rho * contracts,
+      delta: totals.delta + item.qty * g.delta * contracts * scale,
+      gamma: totals.gamma + item.qty * g.gamma * contracts * scale,
+      vega: totals.vega + item.qty * g.vega * contracts * scale,
+      theta: totals.theta + item.qty * g.theta * contracts * scale,
+      rho: totals.rho + item.qty * g.rho * contracts * scale,
       contracts,
     };
   }, { delta: 0, gamma: 0, vega: 0, theta: 0, rho: 0, contracts });
@@ -604,7 +616,7 @@ export function analyzeSellOpportunities({
   const summary = summarizeChain(chain, spot, now);
   const microRow = micro
     ? summary.expiries
-      .filter(item => item.dte >= 0.4 && item.dte <= 2.5 && item.strikes >= 8)
+      .filter(item => item.dte >= 0.4 && item.dte <= 5 && item.strikes >= 8)
       .sort((a, b) => a.dte - b.dte)[0] || null
     : null;
   const chosenExpiry = expiry || microRow?.expiry || summary.defaultExpiry;
@@ -657,8 +669,10 @@ export function analyzeSellOpportunities({
       scoring.hardFilters = [...scoring.hardFilters, 'Risk budget too small for one contract'];
     }
     const greeks = portfolioGreeks(structure, spot, T, vol.modelSigma, Math.max(1, sizing.contracts));
+    const multiplier = structure.multiplier || 1;
     return {
       underlying: short.currency || 'BTC',
+      multiplier,
       expiry: chosenExpiry,
       expiryLabel: new Date(chosenExpiry).toISOString().slice(0, 10),
       dte: row.dte,
@@ -668,13 +682,13 @@ export function analyzeSellOpportunities({
       shortTypes: [...new Set(structure.legs.filter(leg => leg.qty < 0).map(leg => leg.type))],
       strategy: structure.label,
       kind: structure.kind,
-      premium: short.mid,
+      premium: short.mid * multiplier,
       credit: structure.credit,
-      delta: short.delta,
-      gamma: short.gamma,
-      vega: short.vega,
-      theta: short.theta,
-      rho: short.rho,
+      delta: short.delta * multiplier,
+      gamma: short.gamma * multiplier,
+      vega: short.vega * multiplier,
+      theta: short.theta * multiplier,
+      rho: short.rho * multiplier,
       iv: short.iv,
       ivRank: vol.ivRank,
       ivPercentile: vol.ivPercentile,
@@ -684,9 +698,9 @@ export function analyzeSellOpportunities({
       openInterest: short.openInterest,
       volume: short.volume,
       bidAskSpread: short.spreadPct,
-      theoreticalFairValue: short.fair,
-      intrinsic: short.intrinsic,
-      extrinsic: short.extrinsic,
+      theoreticalFairValue: short.fair * multiplier,
+      intrinsic: short.intrinsic * multiplier,
+      extrinsic: short.extrinsic * multiplier,
       mispricingPct: short.mispricingPct,
       probabilityOfProfit: structure.pop,
       expectedValue: structure.ev,
@@ -770,12 +784,13 @@ export function analyzeSellOpportunities({
     termSlope: vol.termSlope,
     eventChecked,
     timeframe,
+    multiplier: row?.multiplier || options[0]?.multiplier || 1,
     micro: microState,
     flow,
     limitations: [
       ...vol.limitations,
       ...(flow?.limitations || []),
-      ...(micro ? ['Small-TF mode uses the nearest daily expiry; Deribit has no 5-minute options.'] : []),
+      ...(micro ? ['Small-TF mode uses the nearest daily expiry; listed venues have no 5-minute options.'] : []),
       ...(eventChecked ? [] : ['Macro-event check is unconfirmed']),
     ],
   };

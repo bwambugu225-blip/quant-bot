@@ -1,6 +1,7 @@
 import React from 'react';
 import { fetchOptionChain } from './optionsProvider.js';
-import { fetchCryptoCandles } from './cryptoCandles.js';
+import { fetchMarketCandles } from './cryptoCandles.js';
+import { marketById } from './marketCatalog.js';
 import { analyzeSellOpportunities } from './optionsQuant.js';
 
 const STORE_KEY = 'apex_options_terminal_v2';
@@ -16,7 +17,8 @@ function readPrefs() {
 export function useOptionsTerminal() {
   const prefs = React.useMemo(readPrefs, []);
   const initialMicro = prefs.micro !== false;
-  const [currency, setCurrency] = React.useState(prefs.currency === 'ETH' ? 'ETH' : 'BTC');
+  const initialMarket = marketById(prefs.currency)?.id || 'BTC';
+  const [currency, setCurrency] = React.useState(initialMarket);
   const [timeframe, setTimeframe] = React.useState(initialMicro && prefs.timeframe === '1D' ? '15m' : prefs.timeframe || '15m');
   const [micro, setMicro] = React.useState(initialMicro);
   const setSmallTimeframe = React.useCallback(value => {
@@ -70,9 +72,9 @@ export function useOptionsTerminal() {
     try {
       const [chain, candles, modelCandles, daily] = await Promise.all([
         fetchOptionChain(currency, { signal: controller.signal }),
-        fetchCryptoCandles(currency, timeframe, { signal: controller.signal, limit: 300 }),
-        fetchCryptoCandles(currency, '1H', { signal: controller.signal, limit: 300 }),
-        fetchCryptoCandles(currency, '1D', { signal: controller.signal, limit: 120 }).catch(() => []),
+        fetchMarketCandles(currency, timeframe, { signal: controller.signal, limit: 300 }),
+        fetchMarketCandles(currency, '1H', { signal: controller.signal, limit: 300 }),
+        fetchMarketCandles(currency, '1D', { signal: controller.signal, limit: 120 }).catch(() => []),
       ]);
       if (!mountedRef.current || controller.signal.aborted) return;
       setState({
@@ -134,6 +136,7 @@ export function useOptionsTerminal() {
   return {
     ...state,
     currency,
+    market: marketById(currency),
     setCurrency,
     timeframe,
     setTimeframe,

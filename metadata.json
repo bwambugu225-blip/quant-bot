@@ -1,6 +1,6 @@
 {
   "name": "APEX OPTIONS QUANT",
-  "description": "Sell-only BTC/ETH options analytics terminal with live Deribit chain, BSM pricing, Greeks, volatility risk premium, defined-risk credit structures and a small-timeframe dealer-flow map.",
+  "description": "Sell-only options analytics terminal with live Deribit crypto chains, delayed CBOE index/ETF/equity chains, BSM pricing, Greeks, volatility risk premium, defined-risk credit structures, dealer-flow map and every past model trade.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { handleCryptoOptionsRequest } from './server/cryptoOptionsRoute.js';
 import { handleCryptoCandlesRequest } from './server/cryptoCandlesRoute.js';
+import { handleMarketOptionsRequest } from './server/marketOptionsRoute.js';
+import { handleMarketCandlesRequest } from './server/marketCandlesRoute.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -15,6 +17,8 @@ async function createApp() {
 
   app.get('/api/crypto/options', handleCryptoOptionsRequest);
   app.get('/api/crypto/candles', handleCryptoCandlesRequest);
+  app.get('/api/markets/options', handleMarketOptionsRequest);
+  app.get('/api/markets/candles', handleMarketCandlesRequest);
 
   if (isProd) {
     const dist = path.join(__dirname, 'dist');

@@ -1,12 +1,8 @@
 import React from 'react';
 import CryptoChart from './CryptoChart.jsx';
 import { useOptionsTerminal } from './useOptionsTerminal.js';
+import { MARKETS, MARKET_GROUPS } from './marketCatalog.js';
 import './optionsTerminal.css';
-
-const CURRENCIES = [
-  ['BTC', 'BTC'],
-  ['ETH', 'ETH'],
-];
 
 const TABS = [
   ['signal', 'SIGNAL'],
@@ -14,6 +10,7 @@ const TABS = [
   ['chain', 'CHAIN'],
   ['strategies', 'STRUCTURES'],
   ['risk', 'RISK'],
+  ['trades', 'TRADES'],
   ['backtest', 'VALIDATION'],
 ];
 
@@ -132,7 +129,7 @@ function MicroPanel({ signal }) {
         <Metric label="Theta / hour" value={micro.thetaPerHour == null ? '—' : money(micro.thetaPerHour, 2)} hint="USD per contract" />
         <Metric label="Time stop" value={`${micro.timeStopHours.toFixed(1)}h`} hint="hard exit window" />
       </div>
-      <p className="opt-note">Small-TF mode uses the selected chart interval for structure and the nearest listed daily expiry. Deribit does not list 5-minute options; the expiry is still measured in hours.</p>
+      <p className="opt-note">Small-TF mode uses the selected chart interval for structure and the nearest listed daily expiry. Listed venues do not offer 5-minute options; the expiry is still measured in hours.</p>
     </section>
   );
 }
@@ -237,7 +234,7 @@ function Ticket({ report, signal }) {
           <div className={`opt-leg ${leg.qty < 0 ? 'is-short' : 'is-long'}`} key={`${leg.name}-${leg.qty}`}>
             <span>{leg.qty > 0 ? '+' : '−'}{Math.abs(leg.qty)} {leg.type.toUpperCase()}</span>
             <strong>{money(leg.strike, 0)}</strong>
-            <em>{money(leg.premium)}</em>
+            <em>{money(leg.premium * (report.multiplier || 1))}</em>
           </div>
         ))}
       </div>
@@ -339,9 +336,9 @@ function ChainTable({ signal }) {
               <tr key={strike} className={strike === nearest ? 'is-atm' : ''}>
                 <td>{call ? pct(call.iv) : '—'}</td>
                 <td>{call ? call.delta.toFixed(2) : '—'}</td>
-                <td className={shortCall ? 'is-short' : ''}>{call ? money(call.mid, 0) : '—'}</td>
+                <td className={shortCall ? 'is-short' : ''}>{call ? money(call.mid * (signal.multiplier || 1), 0) : '—'}</td>
                 <td className="opt-chain__strike">{money(strike, 0)}</td>
-                <td className={shortPut ? 'is-short' : ''}>{put ? money(put.mid, 0) : '—'}</td>
+                <td className={shortPut ? 'is-short' : ''}>{put ? money(put.mid * (signal.multiplier || 1), 0) : '—'}</td>
                 <td>{put ? put.delta.toFixed(2) : '—'}</td>
                 <td>{put ? pct(put.iv) : '—'}</td>
                 <td>{Math.round(Math.max(call?.openInterest || 0, put?.openInterest || 0)).toLocaleString()}</td>
@@ -372,7 +369,7 @@ function StrategyBoard({ signal }) {
           <div className="opt-strategy__legs">
             {report.legs.map(leg => (
               <span key={`${leg.name}-${leg.qty}`} className={leg.qty < 0 ? 'is-short' : 'is-long'}>
-                {leg.qty > 0 ? '+' : '−'}{Math.abs(leg.qty)} {leg.type.toUpperCase()} {money(leg.strike, 0)} @ {money(leg.premium)}
+                {leg.qty > 0 ? '+' : '−'}{Math.abs(leg.qty)} {leg.type.toUpperCase()} {money(leg.strike, 0)} @ {money(leg.premium * (report.multiplier || 1))}
               </span>
             ))}
           </div>
@@ -439,8 +436,62 @@ function RiskPanel({ signal }) {
           {signal.limitations.map(item => <li key={item}>{item}</li>)}
           <li>POP and EV are lognormal model estimates, not guarantees.</li>
           <li>No execution, no keys, no assumed fills.</li>
-          <li>Only BTC and ETH have liquid Deribit option chains.</li>
+          <li>Crypto chains are Deribit; non-crypto chains are CBOE delayed quotes and may lag the live tape.</li>
         </ul>
+      </section>
+    </div>
+  );
+}
+
+function TradesPanel() {
+  const [data, setData] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  React.useEffect(() => {
+    fetch('/backtest.json')
+      .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
+      .then(setData)
+      .catch(err => setError(err.message));
+  }, []);
+  if (error) return <p className="opt-note">Trade history unavailable: {error}. Run the Python engine in /quant.</p>;
+  if (!data) return <p className="opt-note">Loading every model trade…</p>;
+  const trades = Object.entries(data).flatMap(([currency, row]) => (
+    (row.trades || []).map((trade, index) => ({ ...trade, currency, id: `${currency}-${index}` }))
+  )).sort((a, b) => a.entry_ts - b.entry_ts);
+  if (!trades.length) return <p className="opt-note">No model trades in the current backtest artifact.</p>;
+  return (
+    <div className="opt-trades">
+      <section className="opt-card">
+        <header className="opt-card__head">
+          <div><span className="opt-kicker">ALL PAST MODEL TRADES</span><h3>{trades.length} closed out-of-sample trades</h3></div>
+          <Tag tone="warn">NO EXECUTION</Tag>
+        </header>
+        <div className="opt-chain-wrap">
+          <table className="opt-chain opt-trades__table">
+            <thead>
+              <tr>
+                <th>ENTRY</th><th>EXIT</th><th>MARKET</th><th>STRUCTURE</th><th>SPOT</th><th>SHORT PUT</th><th>SHORT CALL</th><th>CREDIT</th><th>MAX LOSS</th><th>P&L</th><th>ROR</th>
+              </tr>
+            </thead>
+            <tbody>
+              {trades.map(trade => (
+                <tr key={trade.id}>
+                  <td>{new Date(trade.entry_ts).toISOString().slice(0, 10)}</td>
+                  <td>{new Date(trade.exit_ts).toISOString().slice(0, 10)}</td>
+                  <td className="opt-chain__strike">{trade.currency}</td>
+                  <td>{String(trade.kind || '').replaceAll('_', ' ').toUpperCase()}</td>
+                  <td>{money(trade.spot, 0)}</td>
+                  <td>{trade.put_short ? money(trade.put_short, 0) : '—'}</td>
+                  <td>{trade.call_short ? money(trade.call_short, 0) : '—'}</td>
+                  <td>{money(trade.credit, 0)}</td>
+                  <td className="is-down">{money(trade.max_loss, 0)}</td>
+                  <td className={trade.pnl >= 0 ? 'is-up' : 'is-down'}>{money(trade.pnl, 0)}</td>
+                  <td className={trade.return_on_risk >= 0 ? 'is-up' : 'is-down'}>{signedPct(trade.return_on_risk, 1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="opt-note">These are the out-of-sample model-replication trades from the Python walk-forward. The desk does not place orders, so there are no broker fills to show.</p>
       </section>
     </div>
   );
@@ -490,8 +541,8 @@ export default function OptionsTerminal() {
   const best = signal?.best || null;
 
   React.useEffect(() => {
-    document.title = `${desk.currency} · APEX OPTIONS`;
-  }, [desk.currency]);
+    document.title = `${desk.market?.label || desk.currency} · APEX OPTIONS`;
+  }, [desk.currency, desk.market]);
 
   return (
     <div className="opt-terminal">
@@ -501,11 +552,18 @@ export default function OptionsTerminal() {
           <div><strong>APEX</strong><span>OPTIONS QUANT</span></div>
         </div>
         <div className="opt-pairs">
-          {CURRENCIES.map(([id, label]) => (
-            <button key={id} type="button" className={desk.currency === id ? 'is-active' : ''} onClick={() => desk.setCurrency(id)}>{label}</button>
-          ))}
+          <select className="opt-market" value={desk.currency} onChange={event => desk.setCurrency(event.target.value)} aria-label="Option market">
+            {MARKET_GROUPS.map(group => (
+              <optgroup label={group} key={group}>
+                {MARKETS.filter(market => market.group === group).map(market => (
+                  <option key={market.id} value={market.id}>{market.label} · {market.name}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
         </div>
         <div className="opt-top__stats">
+          <span><em>MARKET</em> {desk.market?.label || desk.currency}</span>
           <span><em>SPOT</em> {desk.spot ? money(desk.spot, 0) : '—'}</span>
           <span><em>ATM IV</em> {signal ? pct(signal.atmIv) : '—'}</span>
           <span><em>VRP</em> {signal?.vol?.vrp == null ? '—' : `${(signal.vol.vrp * 100).toFixed(1)} pp`}</span>
@@ -562,6 +620,7 @@ export default function OptionsTerminal() {
             ) : null}
             {tab === 'flow' ? <FlowPanel signal={signal} /> : null}
             {tab === 'chain' ? <ChainTable signal={signal} /> : null}
+            {tab === 'trades' ? <TradesPanel /> : null}
             {tab === 'strategies' ? <StrategyBoard signal={signal} /> : null}
             {tab === 'risk' ? <RiskPanel signal={signal} /> : null}
             {tab === 'backtest' ? <BacktestPanel /> : null}
@@ -570,7 +629,7 @@ export default function OptionsTerminal() {
       )}
 
       <footer className="opt-foot">
-        <span>APEX OPTIONS · BTC/ETH · Deribit public chain · Black-Scholes-Merton · sell-only</span>
+        <span>APEX OPTIONS · DERIBIT + CBOE DELAYED · Black-Scholes-Merton · sell-only</span>
         <span>Analysis only. No broker. No orders. No guarantee. Crypto can gap and lose value.</span>
       </footer>
     </div>
